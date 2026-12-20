@@ -24,7 +24,7 @@ Packages install a stripped `/usr/bin/rdesktop-sdl` and private keymaps under `/
 - **Display.** One remote pixel maps to one output pixel, including at fractional desktop scales. Window resizing requests a matching Windows resolution through RDPEDISP. Use `-W` with `-g` for a separate viewport and a fixed remote size.
 - **Rendering.** SDL reuses a texture and uploads changed areas. The decoder copies runs of pixels, converts BGR24 with SSSE3 when available and avoids extra copies of MPPC updates.
 - **Responsiveness.** The client handles input between drawing batches and while waiting for the rest of a TLS record. This helps when applications refresh many small cells. LAN is advertised by default, with `-o lan=0` to opt out.
-- **Keyboard.** Num Lock follows the host on connect and focus changes. The client releases stuck modifiers and requests keyboard capture for shortcuts such as Win+R where the compositor allows it. Ctrl+Alt+G toggles capture and `-K` disables it.
+- **Keyboard.** Fixed an SDL-specific regression in Num Lock synchronization on connect and focus changes. The client releases stuck modifiers and requests keyboard capture for shortcuts such as Win+R where the compositor allows it. Ctrl+Alt+G toggles capture and `-K` disables it.
 - **Desktop integration.** Bidirectional Unicode text clipboard, native PipeWire playback and normal desktop idle blanking. Ctrl+Alt+Enter toggles fullscreen.
 - **Diagnostics.** `RDESKTOP_STATS=1` reports frame and input timings. `RDESKTOP_TEXT_LATENCY=1` tracks visible changes near the last click. See the [measurements and limitations](doc/changes.ru.md#замеры).
 
@@ -44,4 +44,4 @@ For a .deb, install the dependencies listed in the [workflow](.github/workflows/
 
 The SDL frontend supports bitmap updates, drawing orders and plain text clipboard transfer. File and image clipboard transfer, SeamlessRDP and RDPGFX/H.264 are outside its current scope.
 
-The [upstream project](doc/README.upstream.md) is unmaintained and warns of unresolved security reports. This fork inherits that code. Use trusted servers and verify certificate changes. Automatic certificate acceptance is off by default. See [COPYING](COPYING) for the license.
+The [upstream project](doc/README.upstream.md) is unmaintained and warns of unresolved security reports. See [security fixes and remaining limitations](doc/security.md) for the published reports addressed in this fork. Use trusted servers and verify certificate changes. Automatic certificate acceptance is off by default. See [COPYING](COPYING) for the license.
