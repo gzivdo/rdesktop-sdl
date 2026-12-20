@@ -1,5 +1,7 @@
 # Upstream security reports
 
+[v1.9.0-sdl.3](https://github.com/gzivdo/rdesktop-sdl/releases/tag/v1.9.0-sdl.3) is the first release of this fork to include the [bitmap decoder and cache fixes](https://github.com/gzivdo/rdesktop-sdl/commit/866be3e46e024bc44a50530c22864498b8ebeec0) listed below. The linked Debian tracker entries describe the upstream package.
+
 The [upstream maintenance notice](https://github.com/rdesktop/rdesktop/commit/f8a478568bc61ad4652739440cac409da1913474) is dated May 16, 2026. It gives no list of affected components. Some of the following reports appeared later. This page records the scope of the fixes in the SDL fork.
 
 | Report | Changes in this fork |

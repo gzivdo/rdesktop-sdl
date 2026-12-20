@@ -48,4 +48,14 @@ Pushing a new tag matching `v*` runs all three package builds. Once all three pa
 
 The SDL frontend supports bitmap updates, drawing orders and plain text clipboard transfer. File and image clipboard transfer, SeamlessRDP and RDPGFX/H.264 are outside its current scope.
 
-The [upstream project](doc/README.upstream.md) is unmaintained and warns of unresolved security reports. See [security fixes and remaining limitations](doc/security.md) for the published reports addressed in this fork. Use trusted servers and verify certificate changes. Automatic certificate acceptance is off by default. See [COPYING](COPYING) for the license.
+### CVEs fixed in this fork
+
+[v1.9.0-sdl.3](https://github.com/gzivdo/rdesktop-sdl/releases/tag/v1.9.0-sdl.3) is the first release of this fork with fixes for three out-of-bounds reads that could crash the client when processing malformed graphics updates.
+
+| CVE | Affected code |
+|---|---|
+| [CVE-2026-112277](https://security-tracker.debian.org/tracker/CVE-2026-112277) | Decoding colour planes in compressed 32-bit bitmaps |
+| [CVE-2026-112278](https://security-tracker.debian.org/tracker/CVE-2026-112278) | Reading uncompressed bitmap cache entries |
+| [CVE-2026-112279](https://security-tracker.debian.org/tracker/CVE-2026-112279) | Reading revision 2 bitmap cache entries |
+
+The [upstream project](doc/README.upstream.md) is unmaintained and warns of unresolved security reports. See [security fixes and remaining limitations](doc/security.md) for details. Use trusted servers and verify certificate changes. Automatic certificate acceptance is off by default. See [COPYING](COPYING) for the license.
