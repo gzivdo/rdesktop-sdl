@@ -8,7 +8,7 @@ A Linux RDP client for Windows desktops. This fork keeps the [rdesktop](https://
 
 ## Install on Ubuntu
 
-Download the **amd64** artifact for **24.04**, **26.04** or **26.10** from the latest successful [Ubuntu packages run](https://github.com/gzivdo/rdesktop-sdl/actions/workflows/ubuntu.yml?query=branch%3Asdl3-linux+is%3Asuccess). Extract the ZIP and run these commands in the directory containing the matching package. Replace USER and HOST with your Windows login and server.
+Download the **amd64 .deb** for your Ubuntu release (**24.04**, **26.04** or **26.10**) from [GitHub Releases](https://github.com/gzivdo/rdesktop-sdl/releases/latest). Run these commands in the directory containing just the matching package. Replace USER and HOST with your Windows login and server.
 
 ```sh
 sudo apt install ./rdesktop-sdl_*.deb
@@ -39,6 +39,10 @@ make rdesktop-sdl check-sdl check-latency
 ```
 
 For a .deb, install the dependencies listed in the [workflow](.github/workflows/ubuntu.yml) for the target Ubuntu release and run `./packaging/build-deb.sh`. The script builds a fresh copy of the tracked files and writes the package to `dist/`. The classic client uses `make rdesktop` and `make install`.
+
+### Releases
+
+Pushing a new tag matching `v*` runs all three package builds. Once all three pass, the workflow publishes the tested packages and `SHA256SUMS` to GitHub Releases. Branch builds and manual runs keep their packages in [Actions](https://github.com/gzivdo/rdesktop-sdl/actions/workflows/ubuntu.yml).
 
 ## Scope and security
 

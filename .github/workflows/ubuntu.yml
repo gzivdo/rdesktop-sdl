@@ -56,3 +56,34 @@ jobs:
           name: rdesktop-sdl-ubuntu-${{ matrix.ubuntu }}-amd64
           path: dist/*.deb
           if-no-files-found: error
+
+  release:
+    name: Publish Ubuntu packages to GitHub Releases
+    needs: deb
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rdesktop-sdl-ubuntu-*-amd64
+          merge-multiple: true
+          path: dist
+      - name: Verify the full set and generate checksums
+        working-directory: dist
+        run: |
+          packages=(rdesktop-sdl_*.deb)
+          test "${#packages[@]}" -eq 3
+          for ubuntu in 24.04 26.04 26.10; do
+            test -f rdesktop-sdl_*.ubuntu"${ubuntu}"_amd64.deb
+          done
+          sha256sum "${packages[@]}" > SHA256SUMS
+      - name: Publish the tested packages for this tag
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "rdesktop-sdl $GITHUB_REF_NAME" --generate-notes \
+            rdesktop-sdl_*.deb SHA256SUMS
