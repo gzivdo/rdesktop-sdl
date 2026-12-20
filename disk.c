@@ -345,6 +345,80 @@ disk_enum_devices(uint32 * id, char *optarg)
 	return count;
 }
 
+/* Windows names may start with a separator relative to the share root. */
+static RD_BOOL
+disk_path(char *path, const char *root, const char *name)
+{
+	int n;
+	if (!root || !*root)
+		return False;
+	if (!name)
+		name = "";
+	if (*name == '/')
+		name++;
+	if (*name == '/' || !strncmp(name, "..", 2) || strstr(name, "/.."))
+		return False;
+	n = snprintf(path, PATH_MAX, "%s%s%s", root, *name ? "/" : "", name);
+	return n >= 0 && n < PATH_MAX;
+}
+
+/* Hold the parent directory open through renameat. Resolve each component
+ * under the configured root without following server-selected symlinks. */
+static int
+rename_parent(int root, char **name)
+{
+	int dir = dup(root);
+	char *slash;
+	while (dir >= 0 && (slash = strchr(*name, '/')) != NULL)
+	{
+		*slash = '\0';
+		int child = -1;
+		if (**name && strcmp(*name, ".."))
+			child = openat(dir, *name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		close(dir);
+		dir = child;
+		*name = slash + 1;
+	}
+	if (dir >= 0 && (!**name || !strcmp(*name, ".") || !strcmp(*name, "..")))
+	{
+		close(dir);
+		return -1;
+	}
+	return dir;
+}
+
+static RD_NTSTATUS
+disk_rename(FILEINFO *file, const char *name)
+{
+	const char *root = g_rdpdr_device[file->device_id].local_path;
+	char target[PATH_MAX], source[PATH_MAX], dest[PATH_MAX];
+	if (!disk_path(target, root, name))
+		return RD_STATUS_ACCESS_DENIED;
+	size_t n = strlen(root);
+	if (strncmp(file->path, root, n) || file->path[n] != '/' || target[n] != '/')
+		return RD_STATUS_ACCESS_DENIED;
+
+	int fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0)
+		return RD_STATUS_ACCESS_DENIED;
+	char *from = strcpy(source, file->path + n + 1);
+	char *to = strcpy(dest, target + n + 1);
+	int src = rename_parent(fd, &from);
+	int dst = rename_parent(fd, &to);
+	close(fd);
+	RD_NTSTATUS status = RD_STATUS_ACCESS_DENIED;
+	if (src >= 0 && dst >= 0 && renameat(src, from, dst, to) == 0)
+	{
+		strcpy(file->path, target);
+		status = RD_STATUS_SUCCESS;
+	}
+	if (src >= 0)
+		close(src);
+	if (dst >= 0)
+		close(dst);
+	return status;
+}
+
 /* Opens or creates a file or directory */
 static RD_NTSTATUS
 disk_create(uint32 device_id, uint32 accessmask, uint32 sharemode, uint32 create_disposition,
@@ -367,20 +441,8 @@ disk_create(uint32 device_id, uint32 accessmask, uint32 sharemode, uint32 create
 	if (filename && *filename && filename[strlen(filename) - 1] == '/')
 		filename[strlen(filename) - 1] = 0;
 
-	sprintf(path, "%s%s", g_rdpdr_device[device_id].local_path, filename ? filename : "");
-
-	/* Protect against malicious servers:
-	   somelongpath/..     not allowed
-	   somelongpath/../b   not allowed
-	   somelongpath/..b    in principle ok, but currently not allowed
-	   somelongpath/b..    ok
-	   somelongpath/b..b   ok
-	   somelongpath/b../c  ok
-	 */
-	if (strstr(path, "/.."))
-	{
+	if (!disk_path(path, g_rdpdr_device[device_id].local_path, filename))
 		return RD_STATUS_ACCESS_DENIED;
-	}
 
 	switch (create_disposition)
 	{
@@ -519,7 +581,7 @@ disk_create(uint32 device_id, uint32 accessmask, uint32 sharemode, uint32 create
 	g_fileinfo[handle].device_id = device_id;
 	g_fileinfo[handle].flags_and_attributes = flags_and_attributes;
 	g_fileinfo[handle].accessmask = accessmask;
-	strncpy(g_fileinfo[handle].path, path, PATH_MAX - 1);
+	strcpy(g_fileinfo[handle].path, path);
 	g_fileinfo[handle].delete_on_close = False;
 
 	if (accessmask & GENERIC_ALL || accessmask & GENERIC_WRITE)
@@ -743,7 +805,7 @@ disk_set_information(RD_NTHANDLE handle, uint32 info_class, STREAM in, STREAM ou
 {
 	UNUSED(out);
 	uint32 length, file_attributes, ft_high, ft_low;
-	char *newname, fullpath[PATH_MAX];
+	char *newname;
 	struct fileinfo *pfinfo;
 	int mode;
 	struct stat filestat;
@@ -837,12 +899,12 @@ disk_set_information(RD_NTHANDLE handle, uint32 info_class, STREAM in, STREAM ou
 			break;
 
 		case FileRenameInformation:
-
+		{
 			in_uint8s(in, 4);	/* Handle of root dir? */
 			in_uint8s(in, 0x1a);	/* unknown */
 			in_uint32_le(in, length);
 
-			if (length && (length / 2) >= 256)
+			if (!length || (length & 1) || (length / 2) >= 256)
 				return RD_STATUS_INVALID_PARAMETER;
 
 			rdp_in_unistr(in, length, &newname, &length);
@@ -850,19 +912,10 @@ disk_set_information(RD_NTHANDLE handle, uint32 info_class, STREAM in, STREAM ou
 				return RD_STATUS_INVALID_PARAMETER;
 
 			convert_to_unix_filename(newname);
-
-			sprintf(fullpath, "%s%s", g_rdpdr_device[pfinfo->device_id].local_path,
-				newname);
-
+			RD_NTSTATUS result = disk_rename(pfinfo, newname);
 			free(newname);
-
-			if (rename(pfinfo->path, fullpath) != 0)
-			{
-				logger(Disk, Error, "disk_set_information(), rename() failed: %s",
-				       strerror(errno));
-				return RD_STATUS_ACCESS_DENIED;
-			}
-			break;
+			return result;
+		}
 
 		case FileDispositionInformation:
 			/* As far as I understand it, the correct
@@ -1081,8 +1134,8 @@ FsVolumeInfo(char *fpath)
 	{
 		if (str_startswith(e->mnt_dir, fpath))
 		{
-			strcpy(info.type, e->mnt_type);
-			strcpy(info.name, e->mnt_fsname);
+			snprintf(info.type, sizeof(info.type), "%s", e->mnt_type);
+			snprintf(info.name, sizeof(info.name), "%s", e->mnt_fsname);
 			if (strstr(e->mnt_opts, "vfat") || strstr(e->mnt_opts, "iso9660"))
 			{
 				int fd = open(e->mnt_fsname, O_RDONLY);

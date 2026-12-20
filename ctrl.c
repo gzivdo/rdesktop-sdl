@@ -44,7 +44,7 @@ extern char g_codepage[16];
 
 static RD_BOOL _ctrl_is_slave;
 static int ctrlsock;
-static char ctrlsock_name[PATH_MAX];
+static char ctrlsock_name[sizeof(((struct sockaddr_un *) 0)->sun_path)];
 static struct _ctrl_slave_t *_ctrl_slaves;
 
 #define CMD_SEAMLESS_SPAWN "seamless.spawn"
@@ -193,12 +193,15 @@ _ctrl_verify_unix_socket()
 	}
 
 	saun.sun_family = AF_UNIX;
-	strcpy(saun.sun_path, ctrlsock_name);
+	memcpy(saun.sun_path, ctrlsock_name, sizeof(saun.sun_path));
 	len = sizeof(saun.sun_family) + strlen(saun.sun_path);
 
 	/* test connection */
 	if (connect(s, (struct sockaddr *) &saun, len) != 0)
+	{
+		close(s);
 		return False;
+	}
 
 	shutdown(s, SHUT_RDWR);
 	close(s);
@@ -268,8 +271,13 @@ ctrl_init(const char *user, const char *domain, const char *host)
 
 	/* get uniq hash for ctrlsock name */
 	_ctrl_create_hash(user, domain, host, hash, 41);
-	snprintf(ctrlsock_name, PATH_MAX, "%s" RDESKTOP_CTRLSOCK_STORE "/%s.ctl", home, hash);
-	ctrlsock_name[sizeof(ctrlsock_name) - 1] = '\0';
+	int n = snprintf(ctrlsock_name, sizeof(ctrlsock_name),
+			 "%s" RDESKTOP_CTRLSOCK_STORE "/%s.ctl", home, hash);
+	if (n < 0 || (size_t) n >= sizeof(ctrlsock_name))
+	{
+		logger(Core, Error, "Control socket path is too long");
+		return -1;
+	}
 
 	/* make sure that ctrlsock store path exists */
 	snprintf(path, PATH_MAX, "%s" RDESKTOP_CTRLSOCK_STORE, home);
@@ -305,7 +313,7 @@ ctrl_init(const char *user, const char *domain, const char *host)
 	/* bind and start listening on server socket */
 	memset(&saun, 0, sizeof(struct sockaddr_un));
 	saun.sun_family = AF_UNIX;
-	strncpy(saun.sun_path, ctrlsock_name, sizeof(saun.sun_path));
+	memcpy(saun.sun_path, ctrlsock_name, sizeof(saun.sun_path));
 	if (bind(ctrlsock, (struct sockaddr *) &saun, sizeof(struct sockaddr_un)) < 0)
 	{
 		logger(Core, Error, "ctrl_init(), bind() failed: %s", strerror(errno));
@@ -450,11 +458,12 @@ ctrl_check_fds(fd_set * rfds, fd_set * wfds)
 int
 ctrl_send_command(const char *cmd, const char *arg)
 {
-	FILE *fp;
+	FILE *fp = NULL;
 	struct sockaddr_un saun;
-	int s, len, index, ret;
+	int s, len, ret = -1;
+	unsigned int error;
 	char data[CTRL_LINEBUF_SIZE], tmp[CTRL_LINEBUF_SIZE];
-	char result[CTRL_RESULT_SIZE], c, *escaped;
+	char result[CTRL_RESULT_SIZE], *escaped;
 
 	escaped = NULL;
 
@@ -469,7 +478,7 @@ ctrl_send_command(const char *cmd, const char *arg)
 
 	memset(&saun, 0, sizeof(struct sockaddr_un));
 	saun.sun_family = AF_UNIX;
-	strcpy(saun.sun_path, ctrlsock_name);
+	memcpy(saun.sun_path, ctrlsock_name, sizeof(saun.sun_path));
 	len = sizeof(saun.sun_family) + strlen(saun.sun_path);
 
 	if (connect(s, (struct sockaddr *) &saun, len) < 0)
@@ -480,9 +489,7 @@ ctrl_send_command(const char *cmd, const char *arg)
 
 	/* Bundle cmd and argument into string, convert to UTF-8 if needed */
 	snprintf(data, CTRL_LINEBUF_SIZE, "%s %s", cmd, arg);
-	ret = utils_locale_to_utf8(data, strlen(data), tmp, CTRL_LINEBUF_SIZE - 1);
-
-	if (ret != 0)
+	if (utils_locale_to_utf8(data, strlen(data), tmp, CTRL_LINEBUF_SIZE - 1) != 0)
 		goto bail_out;
 
 	/* escape the UTF-8 string */
@@ -496,24 +503,19 @@ ctrl_send_command(const char *cmd, const char *arg)
 
 	/* read result from master */
 	fp = fdopen(s, "r");
-	index = 0;
-	while ((c = fgetc(fp)) != EOF && index < CTRL_RESULT_SIZE && c != '\n')
-	{
-		result[index] = c;
-		index++;
-	}
-	result[index - 1] = '\0';
-
-	if (strncmp(result, "ERROR ", 6) == 0)
-	{
-		if (sscanf(result, "ERROR %d", &ret) != 1)
-			ret = -1;
-	}
+	if (!fp || !fgets(result, sizeof(result), fp) || !strchr(result, '\n'))
+		goto bail_out;
+	if (!strcmp(result, "OK\n"))
+		ret = 0;
+	else if (sscanf(result, "ERROR %8x", &error) == 1)
+		ret = error <= INT_MAX ? (int) error : -1;
 
       bail_out:
 	xfree(escaped);
-	shutdown(s, SHUT_RDWR);
-	close(s);
+	if (fp)
+		fclose(fp);
+	else
+		close(s);
 
 	return ret;
 }
