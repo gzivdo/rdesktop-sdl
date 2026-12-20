@@ -1567,53 +1567,45 @@ process_bitmap_data(STREAM s)
 	in_uint16_le(s, flags); /* flags */
 	in_uint16_le(s, bufsize); /* bitmapLength */
 
+	/* Each rectangle owns exactly bitmapLength bytes, including any
+	 * compression header. Never borrow bytes from the next rectangle. */
+	if (!width || !height || Bpp < 1 || Bpp > 4 || Bpp != (g_server_depth + 7) / 8 ||
+	    right < left || bottom < top || right - left >= width || bottom - top >= height ||
+	    width > INT_MAX / 4 / height || !bufsize || !s_check_rem(s, bufsize))
+		rdp_protocol_error("Invalid bitmap extent, depth or length", &packet);
+
 	cx = right - left + 1;
 	cy = bottom - top + 1;
-
-#ifdef WITH_SDL
-	if (Bpp != (g_server_depth + 7) / 8 || cx > width || cy > height)
-		rdp_protocol_error("Invalid bitmap depth or extent", &packet);
-#endif
-	/* FIXME: There are a assumtion that we do not consider in
-		this code. The value of bpp is not passed to
-		ui_paint_bitmap() which relies on g_server_bpp for drawing
-		the bitmap data.
-
-		Does this means that we can sanity check bpp with g_server_bpp ?
-	*/
-
-	if (Bpp == 0 || width == 0 || height == 0)
-	{
-        logger(Protocol, Warning, "%s(), [%d,%d,%d,%d], [%d,%d], bpp=%d, flags=%x", __func__,
-				left, top, right, bottom, width, height, bpp, flags);
-		rdp_protocol_error("TS_BITMAP_DATA, unsafe size of bitmap data received from server", &packet);
-	}
-
-	if ((uint32) width * height > (uint32) INT_MAX / Bpp)
-	{
-		logger(Protocol, Warning, "%s(), [%d,%d,%d,%d], [%d,%d], bpp=%d, flags=%x", __func__,
-				left, top, right, bottom, width, height, bpp, flags);
-		rdp_protocol_error("TS_BITMAP_DATA, unsafe size of bitmap data received from server", &packet);
-	}
-
 	int bytes = width * height * Bpp;
-	if (flags == 0)
-		size = bytes;
-	else if (flags & NO_BITMAP_COMPRESSION_HDR)
-		size = bufsize;
-	else
+	int row = width * Bpp;
+	int stride = row;
+	RD_BOOL compressed = (flags & BITMAP_COMPRESSION) != 0;
+	uint8 *bitmap_end = s->p + bufsize;
+	size = bufsize;
+	if (!compressed)
 	{
-		/* Read TS_CD_HEADER */
-		in_uint8s(s, 2);        /* skip cbCompFirstRowSize (must be 0x0000) */
-		in_uint16_le(s, size);  /* cbCompMainBodySize */
-		in_uint8s(s, 2);        /* skip cbScanWidth */
-		in_uint8s(s, 2);        /* skip cbUncompressedSize */
+		/* Accept packed rows as well as four-byte aligned wire rows. */
+		if (bufsize != bytes)
+			stride = (row + 3) & ~3;
+		if (stride > bufsize / height)
+			rdp_protocol_error("Short uncompressed bitmap", &packet);
+	}
+	else if (!(flags & NO_BITMAP_COMPRESSION_HDR))
+	{
+		if (bufsize < 8)
+			rdp_protocol_error("Short bitmap compression header", &packet);
+		in_uint8s(s, 2);
+		in_uint16_le(s, size);
+		in_uint8s(s, 4);
+		if (!size || size > bufsize - 8)
+			rdp_protocol_error("Invalid compressed bitmap length", &packet);
 	}
 
-	in_uint8p(s, data, size);
+	data = s->p;
+	s->p = bitmap_end;
 #ifdef WITH_SDL
 	/* The 15/16-bit SDL converter needs a positive source pitch. */
-	if (flags == 0 && Bpp != 2)
+	if (!compressed && Bpp != 2 && stride == row)
 	{
 		sdl_paint_bottom_up(left, top, cx, cy, width, height, data);
 		return;
@@ -1624,11 +1616,10 @@ process_bitmap_data(STREAM s)
 	 * space aligned for the 16-bit decoder and local to this update. */
 	uint16 tile[64 * 64 * 2];
 	bmpdata = (size_t) bytes <= sizeof(tile) ? (uint8 *) tile : xmalloc(bytes);
-	if (flags == 0)
+	if (!compressed)
 	{
-		int stride = width * Bpp;
 		for (int y = 0; y < height; ++y)
-			memcpy(bmpdata + (height - 1 - y) * stride, data + y * stride, stride);
+			memcpy(bmpdata + (height - 1 - y) * row, data + y * stride, row);
 		ui_paint_bitmap(left, top, cx, cy, width, height, bmpdata);
 	}
 	else if (bitmap_decompress(bmpdata, width, height, data, size, Bpp))

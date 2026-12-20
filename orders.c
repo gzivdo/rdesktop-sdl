@@ -895,6 +895,15 @@ process_text2(STREAM s, TEXT2_ORDER * os, uint32 present, RD_BOOL delta)
 		     &brush, os->bgcolour, os->fgcolour, os->text, os->length);
 }
 
+/* Both frontends interpret cached pixels using the negotiated depth. */
+static void
+check_bitmap_cache(STREAM s, int width, int height, int Bpp, int size, RD_BOOL compressed)
+{
+	if (!width || !height || Bpp < 1 || Bpp > 4 || Bpp != (g_server_depth + 7) / 8 ||
+	    size == 0 || (!compressed && size < width * height * Bpp))
+		rdp_protocol_error("Invalid bitmap cache entry", s);
+}
+
 /* Process a raw bitmap cache order */
 static void
 process_raw_bmpcache(STREAM s)
@@ -917,10 +926,7 @@ process_raw_bmpcache(STREAM s)
 
 	logger(Graphics, Debug, "process_raw_bpmcache(), cx=%d, cy=%d, id=%d, idx=%d", width,
 	       height, cache_id, cache_idx);
-#ifdef WITH_SDL
-	if (Bpp != (g_server_depth + 7) / 8 || bufsize < width * height * Bpp)
-		rdp_protocol_error("Invalid bitmap cache entry", s);
-#endif
+	check_bitmap_cache(s, width, height, Bpp, bufsize, False);
 	inverted = (uint8 *) xmalloc(width * height * Bpp);
 	for (y = 0; y < height; y++)
 	{
@@ -976,10 +982,7 @@ process_bmpcache(STREAM s)
 	       width, height, cache_id, cache_idx, bpp, size, pad1, bufsize, pad2, row_size,
 	       final_size);
 
-#ifdef WITH_SDL
-	if (Bpp != (g_server_depth + 7) / 8)
-		rdp_protocol_error("Invalid bitmap cache entry", s);
-#endif
+	check_bitmap_cache(s, width, height, Bpp, size, True);
 	bmpdata = (uint8 *) xmalloc(width * height * Bpp);
 
 	if (bitmap_decompress(bmpdata, width, height, data, size, Bpp))
@@ -1041,10 +1044,7 @@ process_bmpcache2(STREAM s, uint16 flags, RD_BOOL compressed)
 	       "process_bmpcache2(), compr=%d, flags=%x, cx=%d, cy=%d, id=%d, idx=%d, Bpp=%d, bs=%d",
 	       compressed, flags, width, height, cache_id, cache_idx, Bpp, bufsize);
 
-#ifdef WITH_SDL
-	if (Bpp != (g_server_depth + 7) / 8 || (!compressed && bufsize < width * height * Bpp))
-		rdp_protocol_error("Invalid bitmap cache entry", s);
-#endif
+	check_bitmap_cache(s, width, height, Bpp, bufsize, compressed);
 	bmpdata = (uint8 *) xmalloc(width * height * Bpp);
 
 	if (compressed)
@@ -1262,27 +1262,25 @@ process_secondary_order(STREAM s)
 	/* The length isn't calculated correctly by the server.
 	 * For very compact orders the length becomes negative
 	 * so a signed integer must be used. */
-	sint16 length;
+	sint16 encoded_length;
 	uint16 flags;
 	uint8 type;
-	size_t next_order;
 	struct stream packet = *s;
 
-	in_uint16_le(s, length);
-	in_uint16_le(s, flags);	/* used by bmpcache2 */
+	in_uint16_le(s, encoded_length);
+	in_uint16_le(s, flags);
 	in_uint8(s, type);
 
-	length += 13;  /* MS-RDPEGDI is ridiculous and says that you need to add 13 to this
-			  field to get the total packet length. "For historical reasons". */
-	length -= 6;   /* Subtract six bytes of headers and you'll get the size of the remaining
-			  order data. */
+	/* MS-RDPEGDI adds 13 to orderLength including six header bytes. */
+	int length = (int) encoded_length + 7;
+	if (length < 0 || !s_check_rem(s, length))
+		rdp_protocol_error("Invalid secondary order length", &packet);
 
-	if (!s_check_rem(s, length))
-	{
-		rdp_protocol_error("next order pointer would overrun stream", &packet);
-	}
-
-	next_order = s_tell(s) + length;
+	/* Limit nested readers to this order even when more orders follow. */
+	packet.p = s->p;
+	packet.end = s->p + length;
+	s->p = packet.end;
+	s = &packet;
 
 	switch (type)
 	{
@@ -1323,8 +1321,6 @@ process_secondary_order(STREAM s)
 			logger(Graphics, Warning,
 			       "process_secondary_order(), unhandled secondary order %d", type);
 	}
-
-	s_seek(s, next_order);
 }
 
 /* Process an order PDU */
