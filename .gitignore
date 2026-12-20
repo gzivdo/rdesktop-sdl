@@ -7,3 +7,7 @@ configure
 rdesktop*.tar.gz
 aclocal.m4
 *.o
+/rdesktop-sdl
+/tests/sdl_test
+/tests/sdl_latency
+/tests/pipewire

@@ -64,7 +64,6 @@ RD_BOOL g_numlock_sync;
 RD_BOOL g_pending_resize;
 RD_BOOL g_network_error;
 time_t g_wait_for_deactivate_ts;
-RDPCOMP g_mppc_dict;
 RD_BOOL g_redirect;
 char *g_redirect_server;
 uint32 g_redirect_server_len;

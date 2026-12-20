@@ -23,8 +23,6 @@
 
 extern size_t g_next_packet;
 
-extern RDPCOMP g_mppc_dict;
-
 
 static void
 process_ts_fp_update_by_code(STREAM s, uint8 code)
@@ -76,21 +74,19 @@ process_ts_fp_update_by_code(STREAM s, uint8 code)
 void
 process_ts_fp_updates(STREAM s)
 {
-	uint16 length;
-	uint8 hdr, code, frag, comp, ctype = 0;
+	uint32 length;
+	uint8 hdr, code, frag, comp;
 	size_t next;
-
-	uint8 *buf;
-	uint32 roff, rlen;
-	struct stream *ns = &(g_mppc_dict.ns);
-	struct stream *ts;
+	struct stream expanded;
+	STREAM ts;
 
 	static STREAM assembled[16] = { 0 };
 
 	ui_begin_update();
 	while (!s_check_end(s))
 	{
-		/* Reading a number of TS_FP_UPDATE structures from the stream here.. */
+		/* Compression flags apply only to this TS_FP_UPDATE. */
+		uint8 ctype = 0;
 		in_uint8(s, hdr);	/* updateHeader */
 		code = hdr & 0x0F;	/*  |- updateCode */
 		frag = hdr & 0x30;	/*  |- fragmentation */
@@ -105,23 +101,10 @@ process_ts_fp_updates(STREAM s)
 
 		if (ctype & RDP_MPPC_COMPRESSED)
 		{
-			in_uint8p(s, buf, length);
-			if (mppc_expand(buf, length, ctype, &roff, &rlen) == -1)
-				logger(Protocol, Error,
-				       "process_ts_fp_update_pdu(), error while decompressing packet");
-
-			/* allocate memory and copy the uncompressed data into the temporary stream */
-			s_realloc(ns, rlen);
-			s_reset(ns);
-
-			out_uint8a(ns, (unsigned char *) (g_mppc_dict.hist + roff), rlen);
-
-			s_mark_end(ns);
-			s_seek(ns, 0);
-			s_push_layer(ns, rdp_hdr, 0);
-
-			length = rlen;
-			ts = ns;
+			if (!mppc_expand_stream(s, length, ctype, &expanded))
+				rdp_protocol_error("Invalid compressed Fast-Path update", s);
+			ts = &expanded;
+			length = expanded.size;
 		}
 		else
 			ts = s;
@@ -153,6 +136,7 @@ process_ts_fp_updates(STREAM s)
 		}
 
 		s_seek(s, next);
+		tcp_pump_ui();
 	}
 	ui_end_update();
 }

@@ -165,9 +165,12 @@ size, in pixels. The special word "standard" means 18 pixels.
 Sets the window title. The title must be specified using an UTF-8 string. 
 .TP
 .BR "-N"
-Enable numlock synchronization between the Xserver and the remote RDP
-session.  This is useful with applications that looks at the numlock
-state, but might cause problems with some Xservers like Xvnc. 
+Synchronize Num Lock from the local keyboard to the remote RDP session
+(enabled by default).
+.TP
+.BR "-o numlock=1|0"
+Use \fB-o numlock=0\fP to disable synchronization, for example on X servers
+that report the wrong Num Lock state. Use \fB-o numlock=1\fP or \fB-N\fP to enable it.
 .TP
 .BR "-X <windowid>"
 Embed rdesktop-window in another window. The windowid is expected to
@@ -182,6 +185,22 @@ of the root window.
 .TP
 .BR "-z"
 Enable compression of the RDP datastream.
+.TP
+.BR "-o auto-accept-cert=1|0"
+With 1, automatically accept and save a new or changed TLS public key
+for the host on the command line when the issuer is unknown or the
+hostname does not match. This allows server impersonation. Use only on
+a trusted network. Other certificate errors, including expiration or
+revocation, cause the automatic check to fail. The option does not
+extend to redirects to a different host.
+The default is 0, which prompts for new exceptions. Turning the option
+off does not delete saved keys in ~/.local/share/rdesktop/certs/known_certs.
+.TP
+.BR "-o lan=1|0"
+Advertise a LAN connection to the server for RDP 5 and later (default 1).
+Use \fB-o lan=0\fP to leave the connection type unspecified.
+This option overrides RDESKTOP_LAN (0 or 1) and is independent of the
+visual effects selected with \fB-x\fP.
 .TP
 .BR "-x <experience>"
 Changes default bandwidth performance behaviour for RDP5. By default only
@@ -232,10 +251,16 @@ simple PS-driver unless you specify one. Keep in mind that you need a
 100% match in the server environment, or the driver will fail. The first
 printer on the command line will be set as your default printer.
 .TP
-.BR "-r sound:[local|off|remote]"
+.BR "-r sound:[local[:driver[:device]]|off|remote]"
 Redirects sound generated on the server to the client. "remote" only has
 any effect when you connect to the console with the -0 option. (Requires
 Windows XP or newer).
+With PipeWire support, local playback tries PipeWire first.
+Use
+.B -r sound:local:pipewire
+for native PipeWire output or
+.B -r sound:local:pipewire:NAME
+to select a target node by name.
 .TP
 .BR "-r lspci"
 Activates the lspci channel, which allows the server to enumerate the

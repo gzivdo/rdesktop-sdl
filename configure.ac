@@ -284,7 +284,7 @@ AC_DEFINE_UNQUOTED(EGD_SOCKET, "$EGD_SOCKET")
 
 sound="yes"
 AC_ARG_WITH(sound,
-    [  --with-sound            select sound system ("oss", "sgi", "sun", "alsa", "pulse" or "libao") ],
+    [  --with-sound            select sound system ("pipewire", "oss", "sgi", "sun", "alsa", "pulse" or "libao") ],
     [
     sound="$withval"
     ])
@@ -300,6 +300,9 @@ AC_ARG_ENABLE(static-libsamplerate,
 
 if test -n "$PKG_CONFIG"; then
     PKG_CHECK_MODULES(LIBAO, ao, [HAVE_LIBAO=1], [HAVE_LIBAO=0])
+    PKG_CHECK_MODULES(PIPEWIRE, [libpipewire-0.3 >= 0.3.50], [
+        AC_CHECK_HEADER([sys/eventfd.h], [HAVE_PIPEWIRE=1], [HAVE_PIPEWIRE=0])
+    ], [HAVE_PIPEWIRE=0])
     PKG_CHECK_MODULES(PULSE, libpulse, [HAVE_PULSE=1], [HAVE_PULSE=0])
     PKG_CHECK_MODULES(ALSA, alsa, [HAVE_ALSA=1], [HAVE_ALSA=0])
     PKG_CHECK_MODULES(LIBSAMPLERATE, samplerate, [HAVE_LIBSAMPLERATE=1], [HAVE_LIBSAMPLERATE=0])
@@ -321,6 +324,19 @@ if test "$sound" != "no"; then
 fi
 
 case $sound in
+    yes|pipewire)
+        if test x"$HAVE_PIPEWIRE" = "x1"; then
+            SOUNDOBJ="$SOUNDOBJ rdpsnd_pipewire.o"
+            AC_DEFINE(RDPSND_PIPEWIRE)
+            LIBS="$LIBS $PIPEWIRE_LIBS"
+        elif test "$sound" = "pipewire"; then
+            AC_MSG_ERROR([PipeWire development files >= 0.3.50 and eventfd required])
+        fi
+        ;;
+esac
+
+case $sound in
+    pipewire) ;;
     yes)
         if test x"$HAVE_OSS" = "x1"; then
             SOUNDOBJ="$SOUNDOBJ rdpsnd_oss.o"
@@ -427,7 +443,7 @@ case $sound in
 
     *)
         AC_MSG_WARN([sound support disabled])
-        AC_MSG_WARN([Currently supported systems are Open Sound System (oss), SGI AL (sgi), Sun/BSD (sun), ALSA (alsa), PulseAudio (pulse) and libao])
+        AC_MSG_WARN([Currently supported systems are Open Sound System (oss), SGI AL (sgi), Sun/BSD (sun), ALSA (alsa), PipeWire (pipewire), PulseAudio (pulse) and libao])
         ;;
 esac
 

@@ -62,13 +62,25 @@
 	} \
 }
 
+/* RLE runs are bottom-up. A partial tile can end before the final
+ * scanline. Clear only the unwritten pixels, without a second full pass
+ * over complete tiles. */
+static void
+finish_tile(uint8 *output, int width, int remaining, int x, int bytes)
+{
+	if (remaining > 0)
+		memset(output, 0, (size_t) remaining * width * bytes);
+	if (x < width)
+		memset(output + ((size_t) remaining * width + x) * bytes, 0, (width - x) * bytes);
+}
+
 /* 1 byte bitmap decompress */
 static RD_BOOL
 bitmap_decompress1(uint8 * output, int width, int height, uint8 * input, int size)
 {
 	uint8 *end = input + size;
 	uint8 *prevline = NULL, *line = NULL;
-	int opcode, count, offset, isfillormix, x = width;
+	int opcode, run, count, offset, isfillormix, x = width;
 	int lastopcode = -1, insertmix = False, bicolour = False;
 	uint8 code;
 	uint8 colour1 = 0, colour2 = 0;
@@ -183,14 +195,13 @@ bitmap_decompress1(uint8 * output, int width, int height, uint8 * input, int siz
 						count--;
 						x++;
 					}
-					if (prevline == NULL)
-					{
-						REPEAT(line[x] = 0)
-					}
+					run = MIN(count, width - x);
+					if (prevline)
+						memcpy(line + x, prevline + x, run);
 					else
-					{
-						REPEAT(line[x] = prevline[x])
-					}
+						memset(line + x, 0, run);
+					x += run;
+					count -= run;
 					break;
 				case 1:	/* Mix */
 					if (prevline == NULL)
@@ -227,10 +238,19 @@ bitmap_decompress1(uint8 * output, int width, int height, uint8 * input, int siz
 					}
 					break;
 				case 3:	/* Colour */
-					REPEAT(line[x] = colour2)
+					run = MIN(count, width - x);
+					memset(line + x, colour2, run);
+					x += run;
+					count -= run;
 					break;
-				case 4:	/* Copy */
-					REPEAT(line[x] = CVAL(input))
+				case 4:	/* Copy one span, even when the run crosses scanlines. */
+					run = MIN(count, width - x);
+					if (end - input < run)
+						return False;
+					memcpy(line + x, input, run);
+					input += run;
+					x += run;
+					count -= run;
 					break;
 				case 8:	/* Bicolour */
 					REPEAT
@@ -259,6 +279,7 @@ bitmap_decompress1(uint8 * output, int width, int height, uint8 * input, int siz
 			}
 		}
 	}
+	finish_tile(output, width, height, x, 1);
 	return True;
 }
 
@@ -268,7 +289,7 @@ bitmap_decompress2(uint8 * output, int width, int height, uint8 * input, int siz
 {
 	uint8 *end = input + size;
 	uint16 *prevline = NULL, *line = NULL;
-	int opcode, count, offset, isfillormix, x = width;
+	int opcode, run, count, offset, isfillormix, x = width;
 	int lastopcode = -1, insertmix = False, bicolour = False;
 	uint8 code;
 	uint16 colour1 = 0, colour2 = 0;
@@ -383,14 +404,13 @@ bitmap_decompress2(uint8 * output, int width, int height, uint8 * input, int siz
 						count--;
 						x++;
 					}
-					if (prevline == NULL)
-					{
-						REPEAT(line[x] = 0)
-					}
+					run = MIN(count, width - x);
+					if (prevline)
+						memcpy(line + x, prevline + x, run * 2);
 					else
-					{
-						REPEAT(line[x] = prevline[x])
-					}
+						memset(line + x, 0, run * 2);
+					x += run;
+					count -= run;
 					break;
 				case 1:	/* Mix */
 					if (prevline == NULL)
@@ -429,8 +449,14 @@ bitmap_decompress2(uint8 * output, int width, int height, uint8 * input, int siz
 				case 3:	/* Colour */
 					REPEAT(line[x] = colour2)
 					break;
-				case 4:	/* Copy */
-					REPEAT(CVAL2(input, line[x]))
+				case 4:	/* Copy one span, even when the run crosses scanlines. */
+					run = MIN(count, width - x);
+					if (end - input < run * 2)
+						return False;
+					memcpy(line + x, input, run * 2);
+					input += run * 2;
+					x += run;
+					count -= run;
 					break;
 				case 8:	/* Bicolour */
 					REPEAT
@@ -460,6 +486,7 @@ bitmap_decompress2(uint8 * output, int width, int height, uint8 * input, int siz
 			}
 		}
 	}
+	finish_tile(output, width, height, x, 2);
 	return True;
 }
 
@@ -469,7 +496,7 @@ bitmap_decompress3(uint8 * output, int width, int height, uint8 * input, int siz
 {
 	uint8 *end = input + size;
 	uint8 *prevline = NULL, *line = NULL;
-	int opcode, count, offset, isfillormix, x = width;
+	int opcode, run, count, offset, isfillormix, x = width;
 	int lastopcode = -1, insertmix = False, bicolour = False;
 	uint8 code;
 	uint8 colour1[3] = {0, 0, 0}, colour2[3] = {0, 0, 0};
@@ -604,24 +631,13 @@ bitmap_decompress3(uint8 * output, int width, int height, uint8 * input, int siz
 						count--;
 						x++;
 					}
-					if (prevline == NULL)
-					{
-						REPEAT
-						(
-							line[x * 3] = 0;
-							line[x * 3 + 1] = 0;
-							line[x * 3 + 2] = 0;
-						)
-					}
+					run = MIN(count, width - x);
+					if (prevline)
+						memcpy(line + x * 3, prevline + x * 3, run * 3);
 					else
-					{
-						REPEAT
-						(
-							line[x * 3] = prevline[x * 3];
-							line[x * 3 + 1] = prevline[x * 3 + 1];
-							line[x * 3 + 2] = prevline[x * 3 + 2];
-						)
-					}
+						memset(line + x * 3, 0, run * 3);
+					x += run;
+					count -= run;
 					break;
 				case 1:	/* Mix */
 					if (prevline == NULL)
@@ -700,13 +716,14 @@ bitmap_decompress3(uint8 * output, int width, int height, uint8 * input, int siz
 						line[x * 3 + 2] = colour2 [2];
 					)
 					break;
-				case 4:	/* Copy */
-					REPEAT
-					(
-						line[x * 3] = CVAL(input);
-						line[x * 3 + 1] = CVAL(input);
-						line[x * 3 + 2] = CVAL(input);
-					)
+				case 4:	/* Copy one span, even when the run crosses scanlines. */
+					run = MIN(count, width - x);
+					if (end - input < run * 3)
+						return False;
+					memcpy(line + x * 3, input, run * 3);
+					input += run * 3;
+					x += run;
+					count -= run;
 					break;
 				case 8:	/* Bicolour */
 					REPEAT
@@ -750,6 +767,7 @@ bitmap_decompress3(uint8 * output, int width, int height, uint8 * input, int siz
 			}
 		}
 	}
+	finish_tile(output, width, height, x, 3);
 	return True;
 }
 

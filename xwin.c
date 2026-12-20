@@ -32,6 +32,7 @@
 #include <errno.h>
 #include <strings.h>
 #include "rdesktop.h"
+#include "bgr.h"
 #include "xproto.h"
 #include <X11/Xcursor/Xcursor.h>
 #ifdef HAVE_XRANDR
@@ -1431,29 +1432,7 @@ translate24to32(const uint8 * data, uint8 * out, uint8 * end)
 	uint32 value;
 	PixelColour pc;
 
-	if (g_compatible_arch)
-	{
-		/* *INDENT-OFF* */
-#ifdef NEED_ALIGN
-		REPEAT4
-		(
-			*(out++) = *(data++);
-			*(out++) = *(data++);
-			*(out++) = *(data++);
-			*(out++) = 0;
-		)
-#else
-		REPEAT4
-		(
-		 /* Only read 3 bytes. Reading 4 bytes means reading beyond buffer. */
-		 *((uint32 *) out) = *((uint16 *) data) + (*((uint8 *) data + 2) << 16);
-		 out += 4;
-		 data += 3;
-		)
-#endif
-		/* *INDENT-ON* */
-	}
-	else if (g_xserver_be)
+	if (g_xserver_be)
 	{
 		while (out < end)
 		{
@@ -1519,7 +1498,10 @@ translate_image(int width, int height, uint8 * data)
 			switch (g_bpp)
 			{
 				case 32:
-					translate24to32(data, out, end);
+					if (g_compatible_arch)
+						bgr_to_xrgb(out, width * 4, data, width * 3, width, height);
+					else
+						translate24to32(data, out, end);
 					break;
 				case 24:
 					translate24to24(data, out, end);
@@ -3222,6 +3204,17 @@ process_pending_resize()
 	return False;
 }
 
+void
+ui_pump_events(void)
+{
+	if (!xwin_process_events())
+	{
+		g_user_quit = True;
+		g_exit_mainloop = True;
+		g_pending_resize = False;
+	}
+}
+
 /* This function is the heart of the mainloop pump in
    rdekstop. Handles processing of pending X11 events and data on all
    file descriptors used by rdesktop except for rdp_socket.
@@ -3240,14 +3233,9 @@ ui_select(int rdp_socket)
 	while (g_exit_mainloop == False && rdp_socket_has_data == False)
 	{
 		/* Process a limited amount of pending x11 events */
-		if (!xwin_process_events())
-		{
-			/* User quit */
-			g_user_quit = True;
-			g_exit_mainloop = True;
-			g_pending_resize = False;
+		ui_pump_events();
+		if (g_exit_mainloop)
 			continue;
-		}
 
 		if (g_pending_resize == True && g_dynamic_session_resize)
 		{

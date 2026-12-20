@@ -34,6 +34,7 @@ extern RD_BOOL g_encryption;
 extern RD_BOOL g_licence_issued;
 extern RD_BOOL g_licence_error_result;
 extern RDP_VERSION g_rdp_version;
+extern RD_BOOL g_advertise_lan;
 extern RD_BOOL g_console_session;
 extern uint32 g_redirect_session_id;
 extern int g_server_depth;
@@ -402,13 +403,22 @@ sec_out_mcs_connect_initial_pdu(STREAM s, uint32 selected_protocol)
 	unsigned int i;
 	uint32 rdpversion = RDP_40;
 	uint16 capflags = RNS_UD_CS_SUPPORT_ERRINFO_PDU;
+	uint8 connection_type = 0;
 	uint16 colorsupport = RNS_UD_24BPP_SUPPORT | RNS_UD_16BPP_SUPPORT | RNS_UD_32BPP_SUPPORT;
 	uint32 physwidth, physheight, desktopscale, devicescale;
 
 	logger(Protocol, Debug, "%s()", __func__);
 
 	if (g_rdp_version >= RDP_V5)
+	{
 		rdpversion = RDP_50;
+		if (g_advertise_lan)
+		{
+			capflags |= RNS_UD_CS_VALID_CONNECTION_TYPE;
+			connection_type = CONNECTION_TYPE_LAN;
+			logger(Protocol, Notice, "Advertising LAN connection type");
+		}
+	}
 
 	if (g_num_channels > 0)
 		length += g_num_channels * 12 + 8;
@@ -465,7 +475,7 @@ sec_out_mcs_connect_initial_pdu(STREAM s, uint32 selected_protocol)
 	out_uint16_le(s, colorsupport);	/* supportedColorDepths */
 	out_uint16_le(s, capflags);	/* earlyCapabilityFlags */
 	out_uint8s(s, 64);	/* clientDigProductId */
-	out_uint8(s, 0);	/* connectionType */
+	out_uint8(s, connection_type);	/* connectionType */
 	out_uint8(s, 0);	/* pad */
 	out_uint32_le(s, selected_protocol);	/* serverSelectedProtocol */
 	if (g_dpi > 0)

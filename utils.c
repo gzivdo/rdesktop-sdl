@@ -938,73 +938,18 @@ _utils_cert_store_get_filename(char *out, size_t size)
 	"Review the following certificate info before you trust it to be added as an exception.\n" \
 	"If you do not trust the certificate the connection atempt will be aborted:"
 
-int
-utils_cert_handle_exception(gnutls_session_t session, unsigned int status,
-						    RD_BOOL hostname_mismatch, const char *hostname)
+static RD_BOOL
+confirm_certificate(gnutls_x509_crt_t cert, const char *hostname, unsigned int status,
+		    RD_BOOL hostname_mismatch, RD_BOOL changed)
 {
-	int rv;
-	int type;
-	time_t exp_time;
-	gnutls_x509_crt_t cert;
-	const gnutls_datum_t *cert_list;
-	unsigned int cert_list_size = 0;
-
-	char certcache_fn[PATH_MAX];
 	char cert_info[2048] = {0};
 	char cert_invalid_reasons[2048] = {0};
 	char message[8192] = {0};
 	const char *response;
 
-	/* get filename for certificate exception store */
-	if (_utils_cert_store_get_filename(certcache_fn, sizeof(certcache_fn)) != 0)
-	{
-		logger(Core, Error, "%s(), Failed to get certificate store file, "
-							"disabling exception handling.", __func__);
-		return 1;
-	}
-
-	type = gnutls_certificate_type_get(session);
-	if (type != GNUTLS_CRT_X509)
-	{
-		logger(Core, Error, "%s(), Certificate for session is not an x509 certificate, "
-							"disabling exception handling.", __func__);
-		return 1;
-	}
-
-
-	cert_list = gnutls_certificate_get_peers(session, &cert_list_size);
-	if (cert_list_size == 0)
-	{
-		logger(Core, Error, "%s(), Failed to get certificate, "
-							"disabling exception handling.", __func__);
-		return 1;
-	}
-
-	rv = gnutls_verify_stored_pubkey(certcache_fn, NULL, hostname, "rdesktop", type, &cert_list[0], 0);
-	if (rv == GNUTLS_E_SUCCESS)
-	{
-		/* Certificate found in store and matches server */
-		logger(Core, Warning, "Certificate received from server is NOT trusted by this system, "
-			"an exception has been added by the user to trust this specific certificate.");
-		return 0;
-	}
-	else if (rv !=  GNUTLS_E_CERTIFICATE_KEY_MISMATCH && rv != GNUTLS_E_NO_CERTIFICATE_FOUND)
-	{
-		/* Unhandled errors */
-		logger(Core, Error, "%s(), verification for host '%s' certificate failed. Error = 0x%x (%s)",
-				__func__, hostname, rv, gnutls_strerror(rv));
-		return 1;
-	}
-
-	/*
-	 * Give user possibility to add / update certificate to store
-	 */
-
-	gnutls_x509_crt_init(&cert);
-	gnutls_x509_crt_import(cert, &cert_list[0], GNUTLS_X509_FMT_DER);
 	_utils_cert_get_info(cert, cert_info, sizeof(cert_info));
 
-	if (rv == GNUTLS_E_CERTIFICATE_KEY_MISMATCH)
+	if (changed)
 	{
 		/* Certificate from server mismatches the one in store */
 
@@ -1017,10 +962,8 @@ utils_cert_handle_exception(gnutls_session_t session, unsigned int status,
 			"\n\n"
 			TRUST_CERT_PROMPT_TEXT
 			, hostname, cert_info);
-
-
 	}
-	else if (rv == GNUTLS_E_NO_CERTIFICATE_FOUND)
+	else
 	{
 		/* Certificate is not found in store, propose to add an exception */
 		_utils_cert_get_status_report(cert, status, hostname_mismatch, hostname,
@@ -1041,14 +984,106 @@ utils_cert_handle_exception(gnutls_session_t session, unsigned int status,
 
 	/* show dialog */
 	response = util_dialog_choice(message, "no", "yes", NULL);
-	if (strcmp(response, "no") == 0 || response == NULL)
+	return response && !strcmp(response, "yes");
+}
+
+int
+utils_cert_handle_exception(gnutls_session_t session, unsigned int status,
+			    RD_BOOL hostname_mismatch, const char *hostname, RD_BOOL automatic)
+{
+	int rv;
+	int type;
+	time_t exp_time;
+	gnutls_x509_crt_t cert;
+	const gnutls_datum_t *cert_list;
+	unsigned int cert_list_size = 0;
+
+	char certcache_fn[PATH_MAX];
+
+	/* Allow the usual self-signed Windows certificate or name mismatch.
+	 * Other failures (e.g. expiry or revocation) require manual review. */
+	if (automatic && ((status & ~(GNUTLS_CERT_INVALID | GNUTLS_CERT_SIGNER_NOT_FOUND)) ||
+	    (!(status & GNUTLS_CERT_SIGNER_NOT_FOUND) && !hostname_mismatch)))
 	{
+		logger(Core, Error, "Refusing automatic certificate acceptance for '%s' (status 0x%x)",
+		       hostname, status);
 		return 1;
 	}
 
-	/* user responded with yes, lets add certificate to store */
-	logger(Core, Debug, "%s(), adding a new certificate for the host '%s'", __func__, hostname);
+	/* get filename for certificate exception store */
+	if (_utils_cert_store_get_filename(certcache_fn, sizeof(certcache_fn)) != 0)
+	{
+		logger(Core, Error, "%s(), Failed to get certificate store file, "
+							"disabling exception handling.", __func__);
+		return 1;
+	}
+
+	type = gnutls_certificate_type_get(session);
+	if (type != GNUTLS_CRT_X509)
+	{
+		logger(Core, Error, "%s(), Certificate for session is not an x509 certificate, "
+							"disabling exception handling.", __func__);
+		return 1;
+	}
+
+
+	cert_list = gnutls_certificate_get_peers(session, &cert_list_size);
+	if (!cert_list || cert_list_size == 0)
+	{
+		logger(Core, Error, "%s(), Failed to get certificate, "
+							"disabling exception handling.", __func__);
+		return 1;
+	}
+
+	rv = gnutls_verify_stored_pubkey(certcache_fn, NULL, hostname, "rdesktop", type, &cert_list[0], 0);
+	if (rv == GNUTLS_E_SUCCESS)
+	{
+		/* Certificate found in store and matches server */
+		logger(Core, Warning, "Using saved certificate exception for '%s'", hostname);
+		return 0;
+	}
+	else if (rv !=  GNUTLS_E_CERTIFICATE_KEY_MISMATCH && rv != GNUTLS_E_NO_CERTIFICATE_FOUND)
+	{
+		/* Unhandled errors */
+		logger(Core, Error, "%s(), verification for host '%s' certificate failed. Error = 0x%x (%s)",
+				__func__, hostname, rv, gnutls_strerror(rv));
+		return 1;
+	}
+
+	RD_BOOL changed = rv == GNUTLS_E_CERTIFICATE_KEY_MISMATCH;
+	if (gnutls_x509_crt_init(&cert) < 0)
+		return 1;
+	if (gnutls_x509_crt_import(cert, &cert_list[0], GNUTLS_X509_FMT_DER) < 0)
+	{
+		gnutls_x509_crt_deinit(cert);
+		return 1;
+	}
 	exp_time = gnutls_x509_crt_get_expiration_time(cert);
+	if (automatic)
+	{
+		uint8 digest[32];
+		char hex[65];
+		size_t len = sizeof(digest);
+		time_t now = time(NULL);
+		time_t from = gnutls_x509_crt_get_activation_time(cert);
+		if (from == (time_t)-1 || from > now || exp_time <= now ||
+		    gnutls_x509_crt_get_fingerprint(cert, GNUTLS_DIG_SHA256, digest, &len) < 0)
+		{
+			gnutls_x509_crt_deinit(cert);
+			logger(Core, Error, "Cannot automatically trust certificate for '%s'", hostname);
+			return 1;
+		}
+		_utils_data_to_hex(digest, len, hex, sizeof(hex));
+		logger(Core, Warning, "Automatically accepting %s certificate key for '%s' "
+		       "(-o auto-accept-cert=1, SHA-256 %s)", changed ? "changed" : "new", hostname, hex);
+	}
+	else if (!confirm_certificate(cert, hostname, status, hostname_mismatch, changed))
+	{
+		gnutls_x509_crt_deinit(cert);
+		return 1;
+	}
+	gnutls_x509_crt_deinit(cert);
+
 	rv = gnutls_store_pubkey(certcache_fn, NULL, hostname, "rdesktop", type, &cert_list[0], exp_time, 0);
 	if (rv != GNUTLS_E_SUCCESS)
 	{

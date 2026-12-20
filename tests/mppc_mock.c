@@ -1,8 +1,8 @@
 #include <cgreen/mocks.h>
 #include "../rdesktop.h"
 
-int
-mppc_expand(uint8 * data, uint32 clen, uint8 ctype, uint32 * roff, uint32 * rlen)
+RD_BOOL
+mppc_expand_stream(STREAM src, uint32 length, uint8 ctype, STREAM view)
 {
-  return mock(data, clen, ctype, roff, rlen);
+  return mock(src, length, ctype, view);
 }

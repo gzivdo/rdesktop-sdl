@@ -18,6 +18,7 @@
 */
 
 /* Software volume control */
+void rdpsnd_dsp_softvol(unsigned char *buffer, unsigned int size, RD_WAVEFORMATEX * format);
 void rdpsnd_dsp_softvol_set(uint16 left, uint16 right);
 
 /* Endian conversion */

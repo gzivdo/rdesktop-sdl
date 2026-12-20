@@ -39,7 +39,7 @@ void utils_apply_session_size_limitations(uint32 * width, uint32 * height);
 const char* util_dialog_choice(const char *message, ...);
 
 int utils_cert_handle_exception(gnutls_session_t session, unsigned int status,
-							    RD_BOOL hostname_mismatch, const char *hostname);
+			    RD_BOOL hostname_mismatch, const char *hostname, RD_BOOL automatic);
 
 typedef enum log_level_t
 {

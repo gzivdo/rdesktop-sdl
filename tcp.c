@@ -23,6 +23,7 @@
 #ifndef _WIN32
 #include <unistd.h>		/* select read write close */
 #include <sys/socket.h>		/* socket connect setsockopt */
+#include <sys/ioctl.h>
 #include <sys/time.h>		/* timeval */
 #include <sys/stat.h>
 #include <netdb.h>		/* gethostbyname */
@@ -31,6 +32,8 @@
 #include <arpa/inet.h>		/* inet_addr */
 #include <errno.h>		/* errno */
 #include <assert.h>
+#include <stdint.h>
+#include <time.h>
 #endif
 
 #include <gnutls/gnutls.h>
@@ -77,8 +80,71 @@ extern RD_BOOL g_exit_mainloop;
 extern RD_BOOL g_network_error;
 extern RD_BOOL g_reconnect_loop;
 extern char g_tls_version[];
+extern char g_auto_accept_cert_host[];
 
 static gnutls_session_t g_tls_session;
+static uint64 received_bytes;
+#define UI_INTERVAL_NS 2000000
+#ifdef MSG_DONTWAIT
+static uint64 poll_deadline;
+#endif
+
+static uint64
+tcp_now_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64) ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+/* Sample only for an active latency probe. Count the bytes delivered by
+ * the transport after TLS, including non-graphics channels. */
+uint64
+tcp_probe_progress(int *outq, int *retrans)
+{
+	*outq = *retrans = -1;
+#if defined(__linux__) && defined(TIOCOUTQ) && defined(TCP_INFO)
+	if (g_run_ui && g_sock >= 0)
+	{
+		struct tcp_info info = { 0 };
+		socklen_t size = sizeof(info);
+		if (!getsockopt(g_sock, IPPROTO_TCP, TCP_INFO, &info, &size))
+		{
+			*retrans = info.tcpi_total_retrans;
+			if (ioctl(g_sock, TIOCOUTQ, outq) < 0)
+				*outq = -1;
+		}
+	}
+#endif
+	return received_bytes;
+}
+
+/* Processing several updates from one TLS record can bypass ui_select()
+ * entirely. Service input at safe boundaries without reading more PDUs. */
+void
+tcp_pump_ui(void)
+{
+	static uint64 next;
+	if (!g_run_ui || g_exit_mainloop)
+		return;
+	uint64 now = tcp_now_ns();
+	if (now >= next)
+	{
+		next = now + UI_INTERVAL_NS;
+		ui_pump_events();
+	}
+}
+
+#ifdef MSG_DONTWAIT
+/* A readable socket may contain only part of a TLS record. Let GnuTLS
+ * return E_AGAIN so the next wait also services the UI. Leave writes,
+ * the handshake and connection setup in their original blocking mode. */
+static ssize_t
+tcp_tls_pull(gnutls_transport_ptr_t fd, void *data, size_t length)
+{
+	return recv((int)(intptr_t)fd, data, length, g_run_ui ? MSG_DONTWAIT : 0);
+}
+#endif
 
 /* wait till socket is ready to write or timeout */
 static RD_BOOL
@@ -181,7 +247,6 @@ tcp_send(STREAM s)
 STREAM
 tcp_recv(STREAM s, uint32 length)
 {
-	size_t before;
 	unsigned char *data;
 	int rcvd = 0;
 
@@ -197,33 +262,42 @@ tcp_recv(STREAM s, uint32 length)
 	}
 	else
 	{
-		/* append to existing stream */
+		/* Append after the header, preserving the parser's read offset. */
+		if (s_length(s) > RD_UINT32_MAX - length)
+			rdp_protocol_error("TCP stream too large", s);
 		s_realloc(s, s_length(s) + length);
 	}
 
 	while (length > 0)
 	{
-
-		if ((!g_ssl_initialized || (gnutls_record_check_pending(g_tls_session) <= 0)) && g_run_ui)
+		if (g_run_ui)
 		{
-			ui_select(g_sock);
-
-			/* break out of recv, if request of exiting
-			   main loop has been done */
-			if (g_exit_mainloop == True)
+			if (g_ssl_initialized && gnutls_record_check_pending(g_tls_session))
+				tcp_pump_ui();
+#ifdef MSG_DONTWAIT
+			/* During a burst, try a nonblocking read before re-entering
+			 * select. Cap the interval so audio, drives and resize timers
+			 * still get serviced under continuous network traffic. */
+			else if (poll_deadline && tcp_now_ns() < poll_deadline)
+				tcp_pump_ui();
+#endif
+			else
+			{
+				ui_select(g_sock);
+#ifdef MSG_DONTWAIT
+				poll_deadline = tcp_now_ns() + UI_INTERVAL_NS;
+#endif
+			}
+			if (g_exit_mainloop)
 				return NULL;
 		}
 
-		before = s_tell(s);
-		s_seek(s, s_length(s));
-
-		out_uint8p(s, data, length);
-
-		s_seek(s, before);
-
+		data = s->end;
 		if (g_ssl_initialized) {
 			rcvd = gnutls_record_recv(g_tls_session, data, length);
 
+			if (rcvd == 0)
+				return NULL;
 			if (rcvd < 0) {
 				if (gnutls_error_is_fatal(rcvd)) {
 					logger(Core, Error, "tcp_recv(), gnutls_record_recv() failed with %d: %s\n", rcvd, gnutls_strerror(rcvd));
@@ -237,7 +311,12 @@ tcp_recv(STREAM s, uint32 length)
 		}
 		else
 		{
-			rcvd = recv(g_sock, data, length, 0);
+			int flags = 0;
+#ifdef MSG_DONTWAIT
+			if (g_run_ui)
+				flags = MSG_DONTWAIT;
+#endif
+			rcvd = recv(g_sock, data, length, flags);
 			if (rcvd < 0)
 			{
 				if (rcvd == -1 && TCP_BLOCKS)
@@ -259,9 +338,15 @@ tcp_recv(STREAM s, uint32 length)
 			}
 		}
 
-		// FIXME: Should probably have a macro for this
+#ifdef MSG_DONTWAIT
+		/* An incomplete TLS record also returns E_AGAIN. Wait for
+		 * readiness immediately instead of spinning until the deadline. */
+		if (rcvd == 0)
+			poll_deadline = 0;
+#endif
 		s->end += rcvd;
 		length -= rcvd;
+		received_bytes += rcvd;
 	}
 
 	return s;
@@ -273,61 +358,41 @@ tcp_recv(STREAM s, uint32 length)
 static int
 cert_verify_callback(gnutls_session_t session)
 {
-	int rv;
-	int type;
-	RD_BOOL hostname_mismatch = False;
 	unsigned int status;
-	gnutls_x509_crt_t cert;
-	const gnutls_datum_t *cert_list;
-	unsigned int cert_list_size;
-
-	/*
-	* verify certificate against system trust store
-	*/
-	rv = gnutls_certificate_verify_peers2(session, &status);
-	if (rv == GNUTLS_E_SUCCESS)
+	int rv = gnutls_certificate_verify_peers2(session, &status);
+	if (rv != GNUTLS_E_SUCCESS)
 	{
-		logger(Core, Debug, "%s(), certificate verify status flags: %x", __func__, status);
-
-		if (status == 0)
-		{
-			/* get list of certificates */
-			cert_list = NULL;
-			cert_list_size = 0;
-
-			type = gnutls_certificate_type_get(session);
-			if (type == GNUTLS_CRT_X509) {
-				cert_list = gnutls_certificate_get_peers(session, &cert_list_size);
-			}
-
-			if (cert_list_size > 0)
-			{
-				/* validate hostname */
-				gnutls_x509_crt_init(&cert);
-				gnutls_x509_crt_import(cert, &cert_list[0], GNUTLS_X509_FMT_DER);
-				if (gnutls_x509_crt_check_hostname(cert, g_last_server_name) != 0)
-				{
-					logger(Core, Debug, "%s(), certificate is valid", __func__);
-					return 0;
-				}
-				else
-				{
-					logger(Core, Warning, "%s(), certificate hostname mismatch", __func__);
-					hostname_mismatch = True;
-				}
-			}
-			else
-			{
-				logger(Core, Error, "%s(), failed to get certificate list for peers", __func__);
-				return 1;
-			}
-		}
+		logger(Core, Error, "Certificate verification failed for '%s': %s",
+		       g_last_server_name, gnutls_strerror(rv));
+		return 1;
 	}
 
-	/*
-	 *  Use local store as fallback
-	 */
-	return utils_cert_handle_exception(session, status, hostname_mismatch, g_last_server_name);
+	logger(Core, Debug, "%s(), certificate verify status flags: %x", __func__, status);
+	RD_BOOL hostname_mismatch = False;
+	if (status == 0)
+	{
+		unsigned int count = 0;
+		const gnutls_datum_t *peers = gnutls_certificate_get_peers(session, &count);
+		gnutls_x509_crt_t cert;
+		if (gnutls_certificate_type_get(session) != GNUTLS_CRT_X509 ||
+		    !peers || !count || gnutls_x509_crt_init(&cert) < 0)
+			return 1;
+
+		rv = gnutls_x509_crt_import(cert, &peers[0], GNUTLS_X509_FMT_DER);
+		if (rv == 0)
+			hostname_mismatch = !gnutls_x509_crt_check_hostname(cert, g_last_server_name);
+		gnutls_x509_crt_deinit(cert);
+		if (rv < 0)
+			return 1;
+		if (!hostname_mismatch)
+			return 0;
+		logger(Core, Warning, "Certificate hostname mismatch for '%s'", g_last_server_name);
+	}
+
+	RD_BOOL automatic = g_auto_accept_cert_host[0] &&
+		strcmp(g_auto_accept_cert_host, g_last_server_name) == 0;
+	return utils_cert_handle_exception(session, status, hostname_mismatch,
+					   g_last_server_name, automatic);
 }
 
 static void
@@ -768,4 +833,9 @@ void
 tcp_run_ui(RD_BOOL run)
 {
 	g_run_ui = run;
+#ifdef MSG_DONTWAIT
+	poll_deadline = 0;
+	if (run && g_ssl_initialized)
+		gnutls_transport_set_pull_function(g_tls_session, tcp_tls_pull);
+#endif
 }

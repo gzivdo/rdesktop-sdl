@@ -52,63 +52,31 @@ rdpsnd_dsp_softvol_set(uint16 left, uint16 right)
 void
 rdpsnd_dsp_softvol(unsigned char *buffer, unsigned int size, RD_WAVEFORMATEX * format)
 {
-	unsigned int factor_left, factor_right;
-	unsigned char *posin = buffer;
-	unsigned char *posout = buffer;
-
-	if ((softvol_left == MAX_VOLUME) && (softvol_right == MAX_VOLUME))
+	if (softvol_left == MAX_VOLUME && softvol_right == MAX_VOLUME)
 		return;
 
-	factor_left = (softvol_left * 256) / MAX_VOLUME;
-	factor_right = (softvol_right * 256) / MAX_VOLUME;
-
+	int gain[2] = {softvol_left * 256 / MAX_VOLUME, softvol_right * 256 / MAX_VOLUME};
 	if (format->nChannels == 1)
-	{
-		factor_left = factor_right = (factor_left + factor_right) / 2;
-	}
+		gain[0] = gain[1] = (gain[0] + gain[1]) / 2;
 
+	/* PCM8 is unsigned. Walk samples, not stereo pairs, so the final
+	 * mono sample never reads or writes past the packet. */
 	if (format->wBitsPerSample == 8)
 	{
-		sint8 val;
-
-		while (posout < buffer + size)
-		{
-			/* Left */
-			val = *posin++;
-			val = (val * factor_left) >> 8;
-			*posout++ = val;
-
-			/* Right */
-			val = *posin++;
-			val = (val * factor_right) >> 8;
-			*posout++ = val;
-		}
+		for (unsigned i = 0; i < size; ++i)
+			buffer[i] = 128 + (((buffer[i] - 128) * gain[i & 1]) >> 8);
 	}
-	else
+	else if (format->wBitsPerSample == 16)
 	{
-		sint16 val;
-
-		while (posout < buffer + size)
+		for (unsigned i = 0; i < size / 2; ++i)
 		{
-			/* Left */
-			val = *posin++;
-			val |= *posin++ << 8;
-			val = (val * factor_left) >> 8;
-			*posout++ = val & 0xff;
-			*posout++ = val >> 8;
-
-			/* Right */
-			val = *posin++;
-			val |= *posin++ << 8;
-			val = (val * factor_right) >> 8;
-			*posout++ = val & 0xff;
-			*posout++ = val >> 8;
+			unsigned char *p = buffer + 2 * i;
+			sint16 sample = p[0] | (p[1] << 8);
+			sample = (sample * gain[i & 1]) >> 8;
+			p[0] = sample & 255;
+			p[1] = (uint16) sample >> 8;
 		}
 	}
-
-	logger(Sound, Debug,
-	       "rdpsnd_dsp_softvol(), using softvol with factors left: %d, right: %d (%d/%d)",
-	       factor_left, factor_right, format->wBitsPerSample, format->nChannels);
 }
 
 void

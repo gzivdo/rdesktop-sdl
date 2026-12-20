@@ -205,7 +205,6 @@ typedef struct _RDPCOMP
 {
 	uint32 roff;
 	uint8 hist[RDP_MPPC_DICT_SIZE];
-	struct stream ns;
 }
 RDPCOMP;
 

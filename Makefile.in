@@ -26,13 +26,39 @@ SCARDOBJ    = @SCARDOBJ@
 CREDSSPOBJ  = @CREDSSPOBJ@
 
 RDPOBJ   = tcp.o asn.o iso.o mcs.o secure.o licence.o rdp.o orders.o bitmap.o cache.o rdp5.o channels.o rdpdr.o serial.o printer.o disk.o parallel.o printercache.o mppc.o pstcache.o lspci.o seamless.o ssl.o utils.o stream.o dvc.o rdpedisp.o
-X11OBJ   = rdesktop.o xwin.o xkeymap.o ewmhints.o xclip.o cliprdr.o ctrl.o
+X11OBJ   = keymap.o rdesktop.o xwin.o xkeymap.o ewmhints.o xclip.o cliprdr.o ctrl.o
 
 .PHONY: all
 all: $(TARGETS)
 
+rdpsnd_pipewire.o: rdpsnd_pipewire.c rdpsnd.h rdpsnd_dsp.h
+	$(CC) $(CFLAGS) @PIPEWIRE_CFLAGS@ -c $< -o $@
+
+rdpsnd.o rdpsnd_dsp.o rdpsnd_oss.o rdpsnd_alsa.o rdpsnd_pulse.o rdpsnd_libao.o rdpsnd_sgi.o rdpsnd_sun.o: rdpsnd.h
+
 rdesktop: $(X11OBJ) $(SOUNDOBJ) $(RDPOBJ) $(SCARDOBJ) $(CREDSSPOBJ)
 	$(CC) $(CFLAGS) -o rdesktop $(X11OBJ) $(SOUNDOBJ) $(RDPOBJ) $(SCARDOBJ) $(CREDSSPOBJ) $(LDFLAGS) -lX11
+
+# SDL3 is optional. Reuse the protocol objects and compile the capability
+# negotiation and drawing order dispatch separately for this frontend.
+SDL_CFLAGS ?= $(shell pkg-config --cflags sdl3)
+SDL_LIBS ?= $(shell pkg-config --libs sdl3)
+SDL_CORE = $(filter-out orders.o rdp.o cache.o seamless.o,$(RDPOBJ)) $(SOUNDOBJ) $(SCARDOBJ) $(CREDSSPOBJ) cliprdr.o
+SDL_UI = sdl/resize.o sdl/window.o sdl/draw.o sdl/input.o sdl/clipboard.o
+SDL_OBJ = sdl/cache.o $(SDL_CORE) $(SDL_UI) sdl/rdp.o sdl/orders.o sdl/rdesktop.o keymap.o
+SDL_FLAGS = $(CFLAGS) $(SDL_CFLAGS) -I. -DWITH_SDL -ffunction-sections -fdata-sections
+
+sdl/rdp.o: sdl/ui.h
+sdl/draw.o xwin.o: bgr.h
+
+sdl/%.o: %.c
+	$(CC) $(SDL_FLAGS) -c $< -o $@
+
+sdl/%.o: sdl/%.c sdl/ui.h
+	$(CC) $(SDL_FLAGS) -c $< -o $@
+
+rdesktop-sdl: $(SDL_OBJ)
+	$(CC) -Wl,--gc-sections -o $@ $^ $(LDFLAGS) $(SDL_LIBS)
 
 .PHONY: install
 install: installbin installkeymaps installman
@@ -61,7 +87,7 @@ installkeymaps:
 
 .PHONY: clean
 clean:
-	rm -f *.o *~ rdesktop
+	rm -f *.o sdl/*.o tests/sdl_main.o *~ rdesktop rdesktop-sdl tests/sdl_test tests/sdl_latency tests/pipewire
 
 .PHONY: distclean
 distclean: clean
@@ -87,11 +113,17 @@ rdesktop-$(VERSION).tar.gz: Makefile configure
 	rdesktop-$(VERSION)/rdesktop.spec \
 	rdesktop-$(VERSION)/*.c \
 	rdesktop-$(VERSION)/*.h \
+	rdesktop-$(VERSION)/sdl/*.[ch] \
+	rdesktop-$(VERSION)/tests/certificates.py \
+	rdesktop-$(VERSION)/tests/pipewire.c rdesktop-$(VERSION)/tests/pipewire.sh \
+	rdesktop-$(VERSION)/tests/sdl*.[ch] \
+	rdesktop-$(VERSION)/tests/sdl*.sh \
 	rdesktop-$(VERSION)/keymaps/?? \
 	rdesktop-$(VERSION)/keymaps/??-* \
 	rdesktop-$(VERSION)/keymaps/common \
 	rdesktop-$(VERSION)/keymaps/modifiers \
 	rdesktop-$(VERSION)/keymaps/convert-map \
+	rdesktop-$(VERSION)/doc/SDL3.md \
 	rdesktop-$(VERSION)/doc/HACKING \
 	rdesktop-$(VERSION)/doc/AUTHORS \
 	rdesktop-$(VERSION)/doc/TODO \
@@ -131,3 +163,40 @@ configure: configure.ac
 .PHONY: doc/AUTHORS
 doc/AUTHORS:
 	./genauthors *.c
+
+# Exercise the real decoder and UI without creating a network connection.
+tests/sdl_main.o: rdesktop.c
+	$(CC) $(SDL_FLAGS) -Dmain=rdesktop_main -c $< -o $@
+
+tests/sdl_test: tests/sdl_test.c tests/sdl_main.o $(filter-out sdl/rdesktop.o,$(SDL_OBJ))
+	$(CC) $(SDL_FLAGS) -Wl,--gc-sections,--wrap=SDL_RenderPresent \
+		-Wl,--wrap=dvc_channels_is_available,--wrap=dvc_send \
+		-Wl,--wrap=SDL_UpdateTexture,--wrap=rdp_send_input \
+		-Wl,--wrap=SDL_GetTicksNS,--wrap=sec_init,--wrap=sec_send \
+		-Wl,--wrap=cliprdr_send_data,--wrap=cliprdr_send_data_request \
+		-Wl,--wrap=cliprdr_send_simple_native_format_announce,--wrap=cliprdr_send_native_format_announce \
+		-o $@ $^ $(LDFLAGS) $(SDL_LIBS) -lX11
+
+.PHONY: check-sdl
+check-sdl: tests/sdl_test
+	SDL_VIDEO_DRIVER=dummy SDL_RENDER_DRIVER=software ./tests/sdl_test
+
+tests/sdl_latency: tests/sdl_latency.c tcp.c tests/sdl_main.o $(filter-out sdl/rdesktop.o tcp.o,$(SDL_OBJ))
+	$(CC) $(SDL_FLAGS) -Wl,--gc-sections,--wrap=rdp_send_input \
+		-o $@ $(filter-out tcp.c,$^) $(LDFLAGS) $(SDL_LIBS)
+
+.PHONY: check-latency
+check-latency: tests/sdl_latency
+	SDL_VIDEO_DRIVER=dummy SDL_RENDER_DRIVER=software ./tests/sdl_latency
+
+tests/pipewire: tests/pipewire.c tests/sdl_main.o $(filter-out sdl/rdesktop.o,$(SDL_OBJ))
+	$(CC) $(SDL_FLAGS) -Wl,--gc-sections,--wrap=channel_register,--wrap=channel_init,--wrap=channel_send \
+		-o $@ $^ $(LDFLAGS) $(SDL_LIBS)
+
+.PHONY: check-pipewire
+check-pipewire: tests/pipewire
+	./tests/pipewire.sh
+
+.PHONY: check-certificates
+check-certificates: rdesktop rdesktop-sdl
+	xvfb-run -a python3 tests/certificates.py

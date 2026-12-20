@@ -21,6 +21,7 @@
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <limits.h>
 #include <time.h>
 #include <iconv.h>
 
@@ -29,6 +30,9 @@
 #include <unistd.h>
 #endif
 #include "rdesktop.h"
+#ifdef WITH_SDL
+#include "sdl/ui.h"
+#endif
 #include "ssl.h"
 
 
@@ -49,6 +53,7 @@ extern uint32 g_requested_session_height;
 extern RD_BOOL g_bitmap_cache;
 extern RD_BOOL g_bitmap_cache_persist_enable;
 extern RD_BOOL g_numlock_sync;
+extern unsigned int g_keylayout;
 extern RD_BOOL g_pending_resize;
 extern RD_BOOL g_pending_resize_defer;
 extern struct timeval g_pending_resize_defer_timer;
@@ -62,7 +67,6 @@ RD_BOOL g_exit_mainloop = False;
 size_t g_next_packet;
 uint32 g_rdp_shareid;
 
-extern RDPCOMP g_mppc_dict;
 
 extern uint32 vc_chunk_size;
 
@@ -95,6 +99,9 @@ extern RD_BOOL g_fullscreen;
 /* holds the actual session size reported by server */
 uint16 g_session_width;
 uint16 g_session_height;
+#ifdef WITH_SDL
+bool g_refresh_rect_supported;
+#endif
 
 static void rdp_out_unistr(STREAM s, char *string, int len);
 
@@ -630,6 +637,30 @@ rdp_send_input(uint32 time, uint16 message_type, uint16 device_flags, uint16 par
 	s_free(s);
 }
 
+#ifdef WITH_SDL
+/* Only request a redraw, never retransmit the input event. */
+bool
+rdp_refresh_rect(SDL_Rect area)
+{
+	if (!g_refresh_rect_supported || !g_rdp_shareid || g_exit_mainloop ||
+	    area.x < 0 || area.y < 0 || area.w <= 0 || area.h <= 0 ||
+	    area.x > g_session_width - area.w || area.y > g_session_height - area.h)
+		return false;
+
+	STREAM s = rdp_init_data(12);
+	out_uint8(s, 1);
+	out_uint8s(s, 3);
+	out_uint16_le(s, area.x);
+	out_uint16_le(s, area.y);
+	out_uint16_le(s, area.x + area.w - 1);
+	out_uint16_le(s, area.y + area.h - 1);
+	s_mark_end(s);
+	rdp_send_data(s, RDP_DATA_PDU_REFRESH_RECT);
+	s_free(s);
+	return true;
+}
+#endif
+
 /* Send a Suppress Output PDU */
 void
 rdp_send_suppress_output_pdu(enum RDP_SUPPRESS_STATUS allowupdates)
@@ -798,12 +829,14 @@ rdp_out_ts_order_capabilityset(STREAM s)
 	memset(order_caps, 0, 32);
 
 	order_caps[TS_NEG_DSTBLT_INDEX] = 1;
-	order_caps[TS_NEG_PATBLT_INDEX] = 1;
 	order_caps[TS_NEG_SCRBLT_INDEX] = 1;
+#ifndef WITH_SDL
+	order_caps[TS_NEG_PATBLT_INDEX] = 1;
 	order_caps[TS_NEG_LINETO_INDEX] = 1;
 	order_caps[TS_NEG_MULTI_DRAWNINEGRID_INDEX] = 1;
 	order_caps[TS_NEG_POLYLINE_INDEX] = 1;
 	order_caps[TS_NEG_INDEX_INDEX] = 1;
+#endif
 
 	if (g_bitmap_cache)
 		order_caps[TS_NEG_MEMBLT_INDEX] = 1;
@@ -1004,7 +1037,7 @@ rdp_out_ts_input_capabilityset(STREAM s)
 
 	out_uint16_le(s, inputflags);	/* inputFlags */
 	out_uint16_le(s, 0);	/* pad2OctetsA */
-	out_uint32_le(s, 0x409);	/* keyboardLayout */
+	out_uint32_le(s, g_keylayout);	/* Match the layout sent in Client Core Data. */
 	out_uint32_le(s, 0x4);	/* keyboardType */
 	out_uint32_le(s, 0);	/* keyboardSubtype */
 	out_uint32_le(s, 0xC);	/* keyboardFunctionKey */
@@ -1048,7 +1081,11 @@ rdp_out_ts_cache_definition(STREAM s, uint16 entries, uint16 maxcellsize)
 static void
 rdp_out_ts_glyphcache_capabilityset(STREAM s)
 {
+#ifdef WITH_SDL
+	uint16 supportlvl = GLYPH_SUPPORT_NONE;
+#else
 	uint16 supportlvl = GLYPH_SUPPORT_FULL;
+#endif
 	uint32 fragcache = 0x01000100;
 	out_uint16_le(s, RDP_CAPSET_GLYPHCACHE);
 	out_uint16_le(s, RDP_CAPLEN_GLYPHCACHE);
@@ -1229,6 +1266,11 @@ rdp_process_bitmap_caps(STREAM s)
 		g_server_depth = depth;
 	}
 
+#ifdef WITH_SDL
+	/* The framebuffer always follows the server, including in fullscreen. */
+	ui_resize_window(g_session_width, g_session_height);
+	return;
+#endif
 	/* Resize window size to match session size, except when we're in
 	   fullscreen, where we want the window to always cover the entire
 	   screen. */
@@ -1275,6 +1317,12 @@ rdp_process_server_caps(STREAM s, uint16 length)
 		switch (capset_type)
 		{
 			case RDP_CAPSET_GENERAL:
+#ifdef WITH_SDL
+				/* refreshRectSupport follows 18 bytes in the capability body. */
+				if (capset_length >= RDP_CAPLEN_GENERAL &&
+				    next <= start + length && s_check_rem(s, RDP_CAPLEN_GENERAL - 4))
+					g_refresh_rect_supported = s->p[18] != 0;
+#endif
 				rdp_process_general_caps(s);
 				break;
 
@@ -1316,6 +1364,10 @@ process_demand_active(STREAM s)
 
 	logger(Protocol, Debug, "process_demand_active(), shareid=0x%x", g_rdp_shareid);
 
+#ifdef WITH_SDL
+	g_refresh_rect_supported = false;
+	sdl_probe_cancel();
+#endif
 	rdp_process_server_caps(s, len_combined_caps);
 
 	rdp_send_confirm_active();
@@ -1325,8 +1377,12 @@ process_demand_active(STREAM s)
 	rdp_recv(&type);	/* RDP_PDU_SYNCHRONIZE */
 	rdp_recv(&type);	/* RDP_CTL_COOPERATE */
 	rdp_recv(&type);	/* RDP_CTL_GRANT_CONTROL */
+#ifdef WITH_SDL
+	sdl_keyboard_sync("activation");
+#else
 	rdp_send_input(0, RDP_INPUT_SYNCHRONIZE, 0,
 		       g_numlock_sync ? ui_get_numlock_state(read_keyboard_state()) : 0, 0);
+#endif
 
 	if (g_rdp_version >= RDP_V5)
 	{
@@ -1368,6 +1424,10 @@ process_colour_pointer_common(STREAM s, int bpp)
 	       "process_colour_pointer_common(), new pointer %d with width %d and height %d",
 	       cache_idx, width, height);
 
+#ifdef WITH_SDL
+	sdl_cursor(x, y, width, height, mask, masklen, data, datalen, bpp, cache_idx);
+	return;
+#endif
 	/* keep hotspot within cursor bounding box */
 	x = MIN(x, width - 1);
 	y = MIN(y, height - 1);
@@ -1488,7 +1548,8 @@ static void
 process_bitmap_data(STREAM s)
 {
 	uint16 left, top, right, bottom, width, height;
-	uint16 cx, cy, bpp, Bpp, flags, bufsize, size;
+	uint16 cx, cy, bpp, Bpp, flags, bufsize;
+	int size;
 	uint8 *data, *bmpdata;
 	
 	logger(Protocol, Debug, "%s()", __func__);
@@ -1509,6 +1570,10 @@ process_bitmap_data(STREAM s)
 	cx = right - left + 1;
 	cy = bottom - top + 1;
 
+#ifdef WITH_SDL
+	if (Bpp != (g_server_depth + 7) / 8 || cx > width || cy > height)
+		rdp_protocol_error("Invalid bitmap depth or extent", &packet);
+#endif
 	/* FIXME: There are a assumtion that we do not consider in
 		this code. The value of bpp is not passed to
 		ui_paint_bitmap() which relies on g_server_bpp for drawing
@@ -1524,32 +1589,18 @@ process_bitmap_data(STREAM s)
 		rdp_protocol_error("TS_BITMAP_DATA, unsafe size of bitmap data received from server", &packet);
 	}
 
-	if ((RD_UINT32_MAX / Bpp) <= (width * height))
+	if ((uint32) width * height > (uint32) INT_MAX / Bpp)
 	{
 		logger(Protocol, Warning, "%s(), [%d,%d,%d,%d], [%d,%d], bpp=%d, flags=%x", __func__,
 				left, top, right, bottom, width, height, bpp, flags);
 		rdp_protocol_error("TS_BITMAP_DATA, unsafe size of bitmap data received from server", &packet);
 	}
- 
-	if (flags == 0)
-	{
-		/* read uncompressed bitmap data */
-		int y;
-		bmpdata = (uint8 *) xmalloc(width * height * Bpp);
-		for (y = 0; y < height; y++)
-		{
-			in_uint8a(s, &bmpdata[(height - y - 1) * (width * Bpp)], width * Bpp);
-		}
-		
-		ui_paint_bitmap(left, top, cx, cy, width, height, bmpdata);
-		xfree(bmpdata);
-		return;
-	}
 
-	if (flags & NO_BITMAP_COMPRESSION_HDR)
-	{
+	int bytes = width * height * Bpp;
+	if (flags == 0)
+		size = bytes;
+	else if (flags & NO_BITMAP_COMPRESSION_HDR)
 		size = bufsize;
-	}
 	else
 	{
 		/* Read TS_CD_HEADER */
@@ -1559,23 +1610,34 @@ process_bitmap_data(STREAM s)
 		in_uint8s(s, 2);        /* skip cbUncompressedSize */
 	}
 
-	/* read compressed bitmap data */
-	if (!s_check_rem(s, size))
-	{
-		rdp_protocol_error("consume of bitmap data from stream would overrun", &packet);
-	}
 	in_uint8p(s, data, size);
-	bmpdata = (uint8 *) xmalloc(width * height * Bpp);
-	if (bitmap_decompress(bmpdata, width, height, data, size, Bpp))
+#ifdef WITH_SDL
+	/* The 15/16-bit SDL converter needs a positive source pitch. */
+	if (flags == 0 && Bpp != 2)
 	{
+		sdl_paint_bottom_up(left, top, cx, cy, width, height, data);
+		return;
+	}
+#endif
+
+	/* Typical 64x64 tiles need no heap allocation. Keep the scratch
+	 * space aligned for the 16-bit decoder and local to this update. */
+	uint16 tile[64 * 64 * 2];
+	bmpdata = (size_t) bytes <= sizeof(tile) ? (uint8 *) tile : xmalloc(bytes);
+	if (flags == 0)
+	{
+		int stride = width * Bpp;
+		for (int y = 0; y < height; ++y)
+			memcpy(bmpdata + (height - 1 - y) * stride, data + y * stride, stride);
 		ui_paint_bitmap(left, top, cx, cy, width, height, bmpdata);
 	}
+	else if (bitmap_decompress(bmpdata, width, height, data, size, Bpp))
+		ui_paint_bitmap(left, top, cx, cy, width, height, bmpdata);
 	else
-	{
 		logger(Protocol, Warning, "%s(), failed to decompress bitmap", __func__);
-	}
 
-	xfree(bmpdata);
+	if (bmpdata != (uint8 *) tile)
+		xfree(bmpdata);
 }
 
 /* Process TS_UPDATE_BITMAP_DATA */
@@ -1590,6 +1652,7 @@ process_bitmap_updates(STREAM s)
 	for (i = 0; i < num_updates; i++)
 	{
 		process_bitmap_data(s);
+		tcp_pump_ui();
 	}
 }
 
@@ -1721,6 +1784,13 @@ process_pdu_logon(STREAM s)
 
 	switch (infotype)
 	{
+		case INFOTYPE_LOGON:
+		case INFOTYPE_LOGON_LONG:
+			/* The enclosing PDU supplies the end offset. We do not use
+			 * the account details in these logon notifications. */
+			logger(Protocol, Debug, "Received logon notification %u", infotype);
+			break;
+
 		case INFOTYPE_LOGON_PLAINNOTIFY:	/* TS_PLAIN_NOTIFY */
 			logger(Protocol, Debug,
 			       "process_pdu_logon(), Received TS_LOGIN_PLAIN_NOTIFY");
@@ -1759,10 +1829,7 @@ process_data_pdu(STREAM s, uint32 * ext_disc_reason)
 	uint16 clen;
 	uint32 len;
 
-	uint8 *buf;
-	uint32 roff, rlen;
-
-	struct stream *ns = &(g_mppc_dict.ns);
+	struct stream expanded;
 
 	in_uint8s(s, 6);	/* shareid, pad, streamid */
 	in_uint16_le(s, len);
@@ -1776,24 +1843,9 @@ process_data_pdu(STREAM s, uint32 * ext_disc_reason)
 		if (len > RDP_MPPC_DICT_SIZE)
 			logger(Protocol, Error,
 			       "process_data_pdu(), error decompressed packet size exceeds max");
-		in_uint8p(s, buf, clen);
-		if (mppc_expand(buf, clen, ctype, &roff, &rlen) == -1)
-			logger(Protocol, Error,
-			       "process_data_pdu(), error while decompressing packet");
-
-		/* len -= 18; */
-
-		/* allocate memory and copy the uncompressed data into the temporary stream */
-		s_realloc(ns, rlen);
-		s_reset(ns);
-
-		out_uint8a(ns, (unsigned char *) (g_mppc_dict.hist + roff), rlen);
-
-		s_mark_end(ns);
-		s_seek(ns, 0);
-		s_push_layer(ns, rdp_hdr, 0);
-
-		s = ns;
+		if (!mppc_expand_stream(s, clen, ctype, &expanded))
+			rdp_protocol_error("Invalid compressed Data PDU", s);
+		s = &expanded;
 	}
 
 	switch (data_pdu_type)
@@ -2066,6 +2118,10 @@ rdp_loop(RD_BOOL * deactivated, uint32 * ext_disc_reason)
 				*deactivated = False;
 				break;
 			case RDP_PDU_DEACTIVATE:
+#ifdef WITH_SDL
+				g_refresh_rect_supported = false;
+				sdl_probe_cancel();
+#endif
 				logger(Protocol, Debug,
 				       "rdp_loop(), RDP_PDU_DEACTIVATE packet received");
 				*deactivated = True;
@@ -2131,6 +2187,10 @@ rdp_reset_state(void)
 	logger(Protocol, Debug, "%s()", __func__);
 	g_next_packet = 0;	/* reset the packet information */
 	g_rdp_shareid = 0;
+#ifdef WITH_SDL
+	g_refresh_rect_supported = false;
+	sdl_probe_cancel();
+#endif
 	g_exit_mainloop = False;
 	g_first_bitmap_caps = True;
 	sec_reset_state();

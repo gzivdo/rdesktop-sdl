@@ -43,7 +43,7 @@
 #define SNDC_WAVE2		0x0D
 
 #define MAX_FORMATS		10
-#define MAX_QUEUE		50
+#define MAX_QUEUE		RDPSND_QUEUE_SIZE
 
 extern RD_BOOL g_rdpsnd;
 
@@ -55,6 +55,8 @@ struct audio_driver *current_driver = NULL;
 static RD_BOOL rdpsnd_negotiated;
 
 static RD_BOOL device_open;
+static RD_BOOL close_pending;
+static RD_BOOL auto_select;
 
 static RD_WAVEFORMATEX formats[MAX_FORMATS];
 static unsigned int format_count;
@@ -121,30 +123,17 @@ rdpsnd_record(const void *data, unsigned int size)
 static RD_BOOL
 rdpsnd_auto_select(void)
 {
-	static RD_BOOL failed = False;
-
-	if (!failed)
+	for (current_driver = drivers; current_driver; current_driver = current_driver->next)
 	{
-		current_driver = drivers;
-		while (current_driver != NULL)
+		logger(Sound, Debug, "Trying driver '%s'", current_driver->name);
+		if (current_driver->wave_out_open())
 		{
-			logger(Sound, Debug, "rdpsnd_auto_select(), trying driver '%s'",
-			       current_driver->name);
-			if (current_driver->wave_out_open())
-			{
-				logger(Sound, Verbose, "rdpsnd_auto_select(), using driver '%s'",
-				       current_driver->name);
-				current_driver->wave_out_close();
-				return True;
-			}
-			current_driver = current_driver->next;
+			logger(Sound, Verbose, "Using sound driver '%s'", current_driver->name);
+			current_driver->wave_out_close();
+			return True;
 		}
-
-		logger(Sound, Debug, "no working audio-driver found");
-		failed = True;
-		current_driver = NULL;
 	}
-
+	logger(Sound, Warning, "No working local audio driver");
 	return False;
 }
 
@@ -176,14 +165,17 @@ rdpsnd_process_negotiate(STREAM in)
 		rdpsnd_reset_state();
 	}
 
-	if (!current_driver && g_rdpsnd)
+	if (auto_select && !current_driver && g_rdpsnd)
 		device_available = rdpsnd_auto_select();
 
-	if (current_driver && !device_available && current_driver->wave_out_open())
+	if (g_rdpsnd && current_driver && !device_available && current_driver->wave_out_open())
 	{
 		current_driver->wave_out_close();
 		device_available = True;
 	}
+
+	if (device_available && current_driver->wave_out_volume == rdpsnd_dsp_softvol_set)
+		rdpsnd_dsp_softvol_set(65535, 65535);
 
 	format_count = 0;
 	if (s_check_rem(in, 18 * in_format_count))
@@ -213,7 +205,7 @@ rdpsnd_process_negotiate(STREAM in)
 			in_uint8a(in, format->cb, readcnt);
 			in_uint8s(in, discardcnt);
 
-			if (current_driver && current_driver->wave_out_format_supported(format))
+			if (device_available && current_driver->wave_out_format_supported(format))
 			{
 				format_count++;
 				if (format_count == MAX_FORMATS)
@@ -228,7 +220,7 @@ rdpsnd_process_negotiate(STREAM in)
 
 	/* if sound is enabled, set snd caps to alive to enable
 	   transmission of audio from server */
-	if (g_rdpsnd)
+	if (device_available && format_count)
 	{
 		flags |= TSSNDCAPS_ALIVE;
 	}
@@ -314,13 +306,17 @@ rdpsnd_process_packet(uint8 opcode, STREAM s)
 			       (unsigned) tick, (unsigned) format, (unsigned) packet_index,
 			       (unsigned) s->size - 8);
 
-			if (format >= MAX_FORMATS)
+			if (format >= format_count)
 			{
 				logger(Sound, Error,
 				       "rdpsnd_process_packet(), invalid format index");
+				rdpsnd_send_waveconfirm(tick, packet_index);
 				break;
 			}
 
+			close_pending = False;
+			if (device_open && format != current_format && current_driver->wave_out_submit)
+				rdpsnd_stop_playback(); /* retire the old PCM before changing format */
 			if (!device_open || (format != current_format))
 			{
 				/*
@@ -359,9 +355,13 @@ rdpsnd_process_packet(uint8 opcode, STREAM s)
 			break;
 		case SNDC_CLOSE:
 			logger(Sound, Debug, "rdpsnd_process_packet(), SNDC_CLOSE()");
-			if (device_open)
+			if (device_open && current_driver->wave_out_submit && queue_pending != queue_hi)
+				close_pending = True;
+			else if (device_open)
+			{
 				current_driver->wave_out_close();
-			device_open = False;
+				device_open = False;
+			}
 			break;
 		case SNDC_FORMATS:
 			rdpsnd_process_negotiate(s);
@@ -376,7 +376,8 @@ rdpsnd_process_packet(uint8 opcode, STREAM s)
 			       "rdpsnd_process_packet(), SNDC_SETVOLUME(left: 0x%04x (%u %%), right: 0x%04x (%u %%))",
 			       (unsigned) vol_left, (unsigned) vol_left / 655, (unsigned) vol_right,
 			       (unsigned) vol_right / 655);
-			if (device_open)
+			if (device_open || (current_driver &&
+			    current_driver->wave_out_volume == rdpsnd_dsp_softvol_set))
 				current_driver->wave_out_volume(vol_left, vol_right);
 			break;
 		default:
@@ -434,7 +435,7 @@ rdpsnd_process(STREAM s)
 		}
 
 		/* Packet fully assembled */
-		if (s_length(&packet) == packet_len)
+		if ((size_t) s_length(&packet) == packet_len)
 		{
 			s_seek(&packet, 0);
 			rdpsnd_process_packet(packet_opcode, &packet);
@@ -478,6 +479,11 @@ rdpsnd_register_drivers(char *options)
 	/* The order of registrations define the probe-order
 	   when opening the device for the first time */
 	reg = &drivers;
+#if defined(RDPSND_PIPEWIRE)
+	*reg = pipewire_register(options);
+	assert(*reg);
+	reg = &((*reg)->next);
+#endif
 #if defined(RDPSND_PULSE)
 	*reg = pulse_register(options);
 	assert(*reg);
@@ -556,6 +562,8 @@ rdpsnd_init(char *optarg)
 	}
 
 	rdpsnd_register_drivers(options);
+	auto_select = driver == NULL;
+	current_driver = NULL;
 
 	if (!driver)
 		return True;
@@ -579,8 +587,11 @@ rdpsnd_reset_state(void)
 {
 	if (device_open)
 		current_driver->wave_out_close();
-	device_open = False;
+	device_open = close_pending = False;
+	if (auto_select)
+		current_driver = NULL;
 	rdpsnd_queue_clear();
+	format_count = 0;
 	rdpsnd_negotiated = False;
 }
 
@@ -629,6 +640,22 @@ rdpsnd_check_fds(fd_set * rfds, fd_set * wfds)
 
 	if (device_open)
 		current_driver->check_fds(rfds, wfds);
+	if (close_pending && queue_pending == queue_hi)
+	{
+		current_driver->wave_out_close();
+		device_open = close_pending = False;
+	}
+}
+
+/* Stop the consumer before acknowledging and freeing its borrowed data.
+ * Called on the RDP thread only. */
+void
+rdpsnd_stop_playback(void)
+{
+	current_driver->wave_out_close();
+	device_open = close_pending = False;
+	while (!rdpsnd_queue_empty())
+		rdpsnd_queue_next(0);
 }
 
 static void
@@ -640,6 +667,8 @@ rdpsnd_queue_write(STREAM s, uint16 tick, uint8 index)
 	if (next_hi == queue_pending)
 	{
 		logger(Sound, Error, "rdpsnd_queue_write(), no space to queue audio packet");
+		s_free(s);
+		rdpsnd_send_waveconfirm(tick, index);
 		return;
 	}
 
@@ -650,6 +679,8 @@ rdpsnd_queue_write(STREAM s, uint16 tick, uint8 index)
 	packet->index = index;
 
 	gettimeofday(&packet->arrive_tv, NULL);
+	if (current_driver->wave_out_submit)
+		current_driver->wave_out_submit(s);
 }
 
 struct audio_packet *

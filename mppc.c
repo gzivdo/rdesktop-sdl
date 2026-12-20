@@ -52,9 +52,9 @@
 /* http://www.ietf.org/ietf/IPR/hifn-ipr-draft-friend-tls-lzs-compression.txt */
 
 
-RDPCOMP g_mppc_dict;
+static RDPCOMP g_mppc_dict;
 
-int
+static int
 mppc_expand(uint8 * data, uint32 clen, uint8 ctype, uint32 * roff, uint32 * rlen)
 {
 	int k, walker_len = 0, walker;
@@ -376,4 +376,23 @@ mppc_expand(uint8 * data, uint32 clen, uint8 ctype, uint32 * roff, uint32 * rlen
 	*rlen = next_offset - old_offset;
 
 	return 0;
+}
+
+/* A compressed update is parsed synchronously. Its view borrows the
+ * dictionary until the next expansion. Fragment assembly copies the
+ * bytes it needs to keep. Never free or write through this view. */
+RD_BOOL
+mppc_expand_stream(STREAM src, uint32 length, uint8 ctype, STREAM view)
+{
+	uint8 *buf;
+	uint32 offset, size;
+
+	in_uint8p(src, buf, length);
+	if (!(ctype & RDP_MPPC_COMPRESSED) ||
+	    mppc_expand(buf, length, ctype, &offset, &size) < 0)
+		return False;
+
+	uint8 *p = g_mppc_dict.hist + offset;
+	*view = (struct stream) { .data = p, .p = p, .end = p + size, .size = size, .rdp_hdr = p };
+	return True;
 }

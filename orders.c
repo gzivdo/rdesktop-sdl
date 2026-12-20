@@ -21,6 +21,7 @@
 #include "orders.h"
 
 extern size_t g_next_packet;
+extern int g_server_depth;
 static RDP_ORDER_STATE g_order_state;
 extern RDP_VERSION g_rdp_version;
 
@@ -916,6 +917,10 @@ process_raw_bmpcache(STREAM s)
 
 	logger(Graphics, Debug, "process_raw_bpmcache(), cx=%d, cy=%d, id=%d, idx=%d", width,
 	       height, cache_id, cache_idx);
+#ifdef WITH_SDL
+	if (Bpp != (g_server_depth + 7) / 8 || bufsize < width * height * Bpp)
+		rdp_protocol_error("Invalid bitmap cache entry", s);
+#endif
 	inverted = (uint8 *) xmalloc(width * height * Bpp);
 	for (y = 0; y < height; y++)
 	{
@@ -971,6 +976,10 @@ process_bmpcache(STREAM s)
 	       width, height, cache_id, cache_idx, bpp, size, pad1, bufsize, pad2, row_size,
 	       final_size);
 
+#ifdef WITH_SDL
+	if (Bpp != (g_server_depth + 7) / 8)
+		rdp_protocol_error("Invalid bitmap cache entry", s);
+#endif
 	bmpdata = (uint8 *) xmalloc(width * height * Bpp);
 
 	if (bitmap_decompress(bmpdata, width, height, data, size, Bpp))
@@ -1032,6 +1041,10 @@ process_bmpcache2(STREAM s, uint16 flags, RD_BOOL compressed)
 	       "process_bmpcache2(), compr=%d, flags=%x, cx=%d, cy=%d, id=%d, idx=%d, Bpp=%d, bs=%d",
 	       compressed, flags, width, height, cache_id, cache_idx, Bpp, bufsize);
 
+#ifdef WITH_SDL
+	if (Bpp != (g_server_depth + 7) / 8 || (!compressed && bufsize < width * height * Bpp))
+		rdp_protocol_error("Invalid bitmap cache entry", s);
+#endif
 	bmpdata = (uint8 *) xmalloc(width * height * Bpp);
 
 	if (compressed)
@@ -1285,9 +1298,14 @@ process_secondary_order(STREAM s)
 			process_bmpcache(s);
 			break;
 
+#ifdef WITH_SDL
+		case RDP_ORDER_FONTCACHE:
+			break; /* No glyph support negotiated. */
+#else
 		case RDP_ORDER_FONTCACHE:
 			process_fontcache(s);
 			break;
+#endif
 
 		case RDP_ORDER_RAW_BMPCACHE2:
 			process_bmpcache2(s, flags, False);	/* uncompressed */
@@ -1381,30 +1399,37 @@ process_orders(STREAM s, uint16 num_orders)
 					process_destblt(s, &os->destblt, present, delta);
 					break;
 
+#ifndef WITH_SDL
 				case RDP_ORDER_PATBLT:
 					process_patblt(s, &os->patblt, present, delta);
 					break;
+#endif
 
 				case RDP_ORDER_SCREENBLT:
 					process_screenblt(s, &os->screenblt, present, delta);
 					break;
 
+#ifndef WITH_SDL
 				case RDP_ORDER_LINE:
 					process_line(s, &os->line, present, delta);
 					break;
+#endif
 
 				case RDP_ORDER_RECT:
 					process_rect(s, &os->rect, present, delta);
 					break;
 
+#ifndef WITH_SDL
 				case RDP_ORDER_DESKSAVE:
 					process_desksave(s, &os->desksave, present, delta);
 					break;
+#endif
 
 				case RDP_ORDER_MEMBLT:
 					process_memblt(s, &os->memblt, present, delta);
 					break;
 
+#ifndef WITH_SDL
 				case RDP_ORDER_TRIBLT:
 					process_triblt(s, &os->triblt, present, delta);
 					break;
@@ -1432,6 +1457,7 @@ process_orders(STREAM s, uint16 num_orders)
 				case RDP_ORDER_TEXT2:
 					process_text2(s, &os->text2, present, delta);
 					break;
+#endif
 
 				default:
 					logger(Graphics, Warning,
@@ -1445,6 +1471,8 @@ process_orders(STREAM s, uint16 num_orders)
 		}
 
 		processed++;
+		if (!(processed % 16))
+			tcp_pump_ui();
 	}
 #if 0
 	/* not true when RDP_COMPRESSION is set */

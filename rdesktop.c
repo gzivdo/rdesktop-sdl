@@ -68,6 +68,9 @@ unsigned int g_keylayout = 0x409;	/* Defaults to US keyboard layout */
 int g_keyboard_type = 0x4;	/* Defaults to US keyboard layout */
 int g_keyboard_subtype = 0x0;	/* Defaults to US keyboard layout */
 int g_keyboard_functionkeys = 0xc;	/* Defaults to US keyboard layout */
+#ifdef WITH_SDL
+int g_view_width, g_view_height;
+#endif
 int g_dpi = 0;			/* device DPI: default not set */
 
 /* Following variables holds the requested width and height for a
@@ -104,9 +107,10 @@ RD_BOOL g_grab_keyboard = True;
 RD_BOOL g_local_cursor = False;
 RD_BOOL g_hide_decorations = False;
 RDP_VERSION g_rdp_version = RDP_V5;	/* Default to version 5 */
+RD_BOOL g_advertise_lan = True;
 RD_BOOL g_rdpclip = True;
 RD_BOOL g_console_session = False;
-RD_BOOL g_numlock_sync = False;
+RD_BOOL g_numlock_sync = True;
 RD_BOOL g_lspci_enabled = False;
 RD_BOOL g_owncolmap = False;
 RD_BOOL g_ownbackstore = True;	/* We can't rely on external BackingStore */
@@ -115,6 +119,7 @@ RD_BOOL g_use_password_as_pin = False;
 char g_seamless_shell[512];
 char g_seamless_spawn_cmd[512];
 char g_tls_version[4];
+char g_auto_accept_cert_host[256];
 RD_BOOL g_seamless_persistent_mode = True;
 RD_BOOL g_user_quit = False;
 uint32 g_embed_wnd;
@@ -177,28 +182,45 @@ usage(char *program)
 	fprintf(stderr, "   -p: password (- to prompt)\n");
 	fprintf(stderr, "   -n: client hostname\n");
 	fprintf(stderr, "   -k: keyboard layout on server (en-us, de, sv, etc.)\n");
+#ifdef WITH_SDL
+	fprintf(stderr, "   -g: remote desktop pixels (WxH[@DPI]), follows window by default\n");
+	fprintf(stderr, "   -W: local window pixels (WxH), keeps remote resolution fixed\n");
+#else
 	fprintf(stderr, "   -g: desktop geometry (WxH[@DPI][+X[+Y]])\n");
+#endif
 #ifdef WITH_SCARD
 	fprintf(stderr, "   -i: enables smartcard authentication, password is used as pin\n");
 #endif
 	fprintf(stderr, "   -f: full-screen mode\n");
 	fprintf(stderr, "   -b: force bitmap updates\n");
 	fprintf(stderr, "   -L: local codepage\n");
+#ifndef WITH_SDL
 	fprintf(stderr, "   -A: path to SeamlessRDP shell, this enables SeamlessRDP mode\n");
+#endif
 	fprintf(stderr, "   -V: tls version (1.0, 1.1, 1.2, defaults to negotiation)\n");
+#ifndef WITH_SDL
 	fprintf(stderr, "   -B: use BackingStore of X-server (if available)\n");
+#endif
 	fprintf(stderr, "   -e: disable encryption (French TS)\n");
 	fprintf(stderr, "   -E: disable encryption from client to server\n");
 	fprintf(stderr, "   -m: do not send motion events\n");
 	fprintf(stderr, "   -M: use local mouse cursor\n");
+#ifndef WITH_SDL
 	fprintf(stderr, "   -C: use private colour map\n");
+#endif
 	fprintf(stderr, "   -D: hide window manager decorations\n");
 	fprintf(stderr, "   -K: keep window manager key bindings\n");
+#ifndef WITH_SDL
 	fprintf(stderr, "   -S: caption button size (single application mode)\n");
+#endif
 	fprintf(stderr, "   -T: window title\n");
+#ifndef WITH_SDL
 	fprintf(stderr, "   -t: disable use of remote ctrl\n");
-	fprintf(stderr, "   -N: enable numlock synchronization\n");
+#endif
+	fprintf(stderr, "   -N: enable Num Lock synchronization (default)\n");
+#ifndef WITH_SDL
 	fprintf(stderr, "   -X: embed into another window with a given id.\n");
+#endif
 	fprintf(stderr, "   -a: connection colour depth\n");
 	fprintf(stderr, "   -z: enable rdp compression\n");
 	fprintf(stderr, "   -x: RDP5 experience (m[odem 28.8], b[roadband], l[an] or hex nr.)\n");
@@ -250,8 +272,11 @@ usage(char *program)
 	fprintf(stderr, "   -0: attach to console\n");
 	fprintf(stderr, "   -4: use RDP version 4\n");
 	fprintf(stderr, "   -5: use RDP version 5 (default)\n");
-#ifdef WITH_SCARD
 	fprintf(stderr, "   -o: name=value: Adds an additional option to rdesktop.\n");
+	fprintf(stderr, "           lan=1|0            Advertise LAN for RDP 5+ (default 1, overrides RDESKTOP_LAN)\n");
+	fprintf(stderr, "           auto-accept-cert=1|0  Trust new and changed TLS keys for this host (unsafe, default 0)\n");
+	fprintf(stderr, "           numlock=1|0        Sync Num Lock from Linux to Windows (default 1)\n");
+#ifdef WITH_SCARD
 	fprintf(stderr,
 		"           sc-csp-name        Specifies the Crypto Service Provider name which\n");
 	fprintf(stderr,
@@ -771,7 +796,8 @@ setup_user_requested_session_size()
 int
 main(int argc, char *argv[])
 {
-	char server[256];
+	char server[sizeof(g_auto_accept_cert_host)];
+	RD_BOOL auto_accept_cert = False;
 	char fullhostname[64];
 	char domain[256];
 	char shell[256];
@@ -790,6 +816,11 @@ main(int argc, char *argv[])
 
 	/* setup debug logging from environment */
 	logger_set_subjects(getenv("RDESKTOP_DEBUG"));
+	const char *lan = getenv("RDESKTOP_LAN");
+	if (lan && !strcmp(lan, "0"))
+		g_advertise_lan = False;
+	else if (lan && *lan && strcmp(lan, "1"))
+		logger(Core, Warning, "Ignoring invalid RDESKTOP_LAN, expected 0 or 1");
 
 #ifdef HAVE_LOCALE_H
 	/* Set locale according to environment */
@@ -820,6 +851,9 @@ main(int argc, char *argv[])
 	g_num_devices = 0;
 
 	while ((c = getopt(argc, argv,
+#ifdef WITH_SDL
+			   "W:"
+#endif
 			   "A:V:u:L:d:s:c:p:n:k:g:o:fbBeEitmMzCDKS:T:NX:a:x:Pr:045vh?")) != -1)
 	{
 		switch (c)
@@ -889,6 +923,20 @@ main(int argc, char *argv[])
 				STRNCPY(g_keymapname, optarg, sizeof(g_keymapname));
 				break;
 
+#ifdef WITH_SDL
+			case 'W':
+			{
+				char extra;
+				if (sscanf(optarg, "%5dx%5d%c", &g_view_width, &g_view_height, &extra) != 2 ||
+				    g_view_width < 200 || g_view_height < 200 ||
+				    g_view_width > 16384 || g_view_height > 16384)
+				{
+					logger(Core, Error, "Expected -W WIDTHxHEIGHT (200..16384)");
+					return EX_USAGE;
+				}
+				break;
+			}
+#endif
 			case 'g':
 				geometry_option = True;
 				g_fullscreen = False;
@@ -1129,8 +1177,38 @@ main(int argc, char *argv[])
 			case '5':
 				g_rdp_version = RDP_V5;
 				break;
-#if WITH_SCARD
 			case 'o':
+				if (str_startswith(optarg, "auto-accept-cert=") || !strcmp(optarg, "auto-accept-cert"))
+				{
+					if (strcmp(optarg, "auto-accept-cert=0") && strcmp(optarg, "auto-accept-cert=1"))
+					{
+						logger(Core, Error, "Expected -o auto-accept-cert=0 or -o auto-accept-cert=1");
+						return EX_USAGE;
+					}
+					auto_accept_cert = !strcmp(optarg, "auto-accept-cert=1");
+					break;
+				}
+				if (!strncmp(optarg, "numlock=", 8))
+				{
+					if (strcmp(optarg + 8, "0") && strcmp(optarg + 8, "1"))
+					{
+						logger(Core, Error, "Expected -o numlock=0 or -o numlock=1");
+						return EX_USAGE;
+					}
+					g_numlock_sync = optarg[8] == '1';
+					break;
+				}
+				if (!strcmp(optarg, "lan=0") || !strcmp(optarg, "lan=1"))
+				{
+					g_advertise_lan = optarg[4] == '1';
+					break;
+				}
+				if (!strncmp(optarg, "lan=", 4) || !strcmp(optarg, "lan"))
+				{
+					logger(Core, Error, "Expected -o lan=0 or -o lan=1");
+					return EX_USAGE;
+				}
+#if WITH_SCARD
 				{
 					char *p = strchr(optarg, '=');
 					if (p == NULL)
@@ -1159,6 +1237,9 @@ main(int argc, char *argv[])
 
 				}
 				break;
+#else
+				usage(argv[0]);
+				return EX_USAGE;
 #endif
 			case 'v':
 				logger_set_verbose(1);
@@ -1185,6 +1266,10 @@ main(int argc, char *argv[])
 
 	STRNCPY(server, argv[optind], sizeof(server));
 	parse_server_and_port(server);
+	/* Redirection can replace server later. Keep the exception local to the
+	 * host explicitly named on the command line. */
+	if (auto_accept_cert)
+		STRNCPY(g_auto_accept_cert_host, server, sizeof(g_auto_accept_cert_host));
 
 	if (g_seamless_rdp)
 	{
@@ -1305,6 +1390,18 @@ main(int argc, char *argv[])
 		strncat(g_title, server, sizeof(g_title) - sizeof("rdesktop - "));
 	}
 
+#ifdef WITH_SDL
+	if (g_view_width && g_fullscreen)
+	{
+		logger(Core, Error, "Choose either -W or -f");
+		return EX_USAGE;
+	}
+	if (g_seamless_rdp || g_embed_wnd)
+	{
+		logger(Core, Error, "Seamless and embedded windows require the X11 frontend");
+		return EX_USAGE;
+	}
+#else
 	/* Only startup ctrl functionality is seamless are used for now. */
 	if (g_use_ctrl && g_seamless_rdp)
 	{
@@ -1327,6 +1424,7 @@ main(int argc, char *argv[])
 		}
 	}
 
+#endif
 	if (!ui_init())
 		return EX_OSERR;
 
@@ -1415,7 +1513,9 @@ main(int argc, char *argv[])
 		rdp_main_loop(&deactivated, &ext_disc_reason);
 
 		tcp_run_ui(False);
-
+#ifdef WITH_RDPSND
+		rdpsnd_reset_state();
+#endif
 		logger(Core, Verbose, "Disconnecting...");
 		rdp_disconnect();
 

@@ -17,6 +17,8 @@
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#define RDPSND_QUEUE_SIZE 50
+
 struct audio_packet
 {
 	STREAM s;
@@ -49,9 +51,16 @@ struct audio_driver
 	int need_byteswap_on_be;
 	int need_resampling;
 	struct audio_driver *next;
+
+	/* Optional push driver. PCM stays owned by the RDP thread until
+	 * rdpsnd_queue_next() or wave_out_close() returns. */
+	void (*wave_out_submit) (STREAM pcm);
 };
 
+void rdpsnd_stop_playback(void);
+
 /* Driver register functions */
+struct audio_driver *pipewire_register(char *options);
 struct audio_driver *pulse_register(char *options);
 struct audio_driver *alsa_register(char *options);
 struct audio_driver *libao_register(char *options);

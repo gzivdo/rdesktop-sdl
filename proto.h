@@ -80,7 +80,7 @@ RD_NTSTATUS disk_create_notify(RD_NTHANDLE handle, uint32 info_class);
 RD_NTSTATUS disk_query_volume_information(RD_NTHANDLE handle, uint32 info_class, STREAM out);
 RD_NTSTATUS disk_query_directory(RD_NTHANDLE handle, uint32 info_class, char *pattern, STREAM out);
 /* mppc.c */
-int mppc_expand(uint8 * data, uint32 clen, uint8 ctype, uint32 * roff, uint32 * rlen);
+RD_BOOL mppc_expand_stream(STREAM src, uint32 length, uint8 ctype, STREAM view);
 /* ewmhints.c */
 int get_current_workarea(uint32 * x, uint32 * y, uint32 * width, uint32 * height);
 void ewmh_init(void);
@@ -229,6 +229,8 @@ void tcp_reset_state(void);
 RD_BOOL tcp_tls_connect(void);
 STREAM tcp_tls_get_server_pubkey();
 void tcp_run_ui(RD_BOOL run);
+void tcp_pump_ui(void);
+uint64 tcp_probe_progress(int *outq, int *retrans);
 
 /* asn.c */
 RD_BOOL ber_in_header(STREAM s, int *tagval, int *length);
@@ -277,6 +279,7 @@ void ui_update_window_sizehints(uint32 width, uint32 height);
 RD_BOOL ui_have_window(void);
 void xwin_toggle_fullscreen(void);
 void ui_select(int rdp_socket);
+void ui_pump_events(void);
 void ui_move_pointer(int x, int y);
 RD_HBITMAP ui_create_bitmap(int width, int height, uint8 * data);
 void ui_paint_bitmap(int x, int y, int cx, int cy, int width, int height, uint8 * data);

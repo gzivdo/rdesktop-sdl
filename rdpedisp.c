@@ -114,6 +114,7 @@ rdpedisp_send_monitor_layout_pdu(uint32 width, uint32 height)
 	s_mark_end(&s);
 
 	rdpedisp_send(&s);
+	xfree(s.data);
 }
 
 static void
