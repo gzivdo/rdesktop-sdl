@@ -40,7 +40,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Build and test package
-        run: ./packaging/build-deb.sh
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          ./packaging/build-deb.sh
       - name: Install and verify
         run: |
           apt-get install -y --no-install-recommends ./dist/*.deb

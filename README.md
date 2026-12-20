@@ -1,52 +1,47 @@
-# IMPORTANT: rdesktop is no longer maintained
+# rdesktop-sdl
 
-Please, beware that this project is no longer maintained and hadn't received
-a patch in many years. There are reported security vulnerabilities, yet those
-haven't been reviewed.
+[![Ubuntu packages](https://github.com/gzivdo/rdesktop-sdl/actions/workflows/ubuntu.yml/badge.svg?branch=sdl3-linux)](https://github.com/gzivdo/rdesktop-sdl/actions/workflows/ubuntu.yml)
 
-Use with caution and use it at your own risk.
+A Linux RDP client for Windows desktops. This fork keeps the [rdesktop](https://github.com/rdesktop/rdesktop) protocol implementation and adds an SDL3 frontend for native Wayland and X11. The original Xlib client remains buildable.
 
-# rdesktop - A Remote Desktop Protocol client
+[Что улучшилось и как измеряли](doc/changes.ru.md) · [Руководство на русском](doc/SDL3.md)
 
-rdesktop is an open source client for Microsoft's RDP protocol. It is
-known to work with Windows versions ranging from NT 4 Terminal Server
-to Windows 2012 R2 RDS. rdesktop currently has implemented the RDP version 4
-and 5 protocols.
+## Install on Ubuntu
 
+Download the **amd64** artifact for **24.04**, **26.04** or **26.10** from the latest successful [Ubuntu packages run](https://github.com/gzivdo/rdesktop-sdl/actions/workflows/ubuntu.yml?query=branch%3Asdl3-linux+is%3Asuccess). Extract the ZIP and run these commands in the directory containing the matching package. Replace USER and HOST with your Windows login and server.
 
-## Installation
+```sh
+sudo apt install ./rdesktop-sdl_*.deb
+rdesktop-sdl -g 1600x900 -u USER -p - HOST
+```
 
-rdesktop uses a GNU-style build procedure.  Typically all that is necessary
-to install rdesktop is the following:
+The password is read from the terminal. Add `-r sound:local:pipewire` for audio. To select a display backend explicitly, prefix the command with `SDL_VIDEO_DRIVER=wayland` or `SDL_VIDEO_DRIVER=x11`.
 
-	% ./configure
-	% make
-	% make install
+Packages install a stripped `/usr/bin/rdesktop-sdl` and private keymaps under `/usr/share/rdesktop-sdl/`. They can coexist with the Ubuntu `rdesktop` package. The 24.04 build links SDL3 statically. The 26.04 and 26.10 builds use the distribution's SDL3 library.
 
-The default is to install under `/usr/local`.  This can be changed by adding
-`--prefix=<directory>` to the configure line.
+## What changed
 
-The smart-card support module uses PCSC-lite. You should use PCSC-lite 1.2.9 or
-later. To enable smart-card support in the rdesktop add `--enable-smartcard` to
-the configure line.
+- **Display.** One remote pixel maps to one output pixel, including at fractional desktop scales. Window resizing requests a matching Windows resolution through RDPEDISP. Use `-W` with `-g` for a separate viewport and a fixed remote size.
+- **Rendering.** SDL reuses a texture and uploads changed areas. The decoder copies runs of pixels, converts BGR24 with SSSE3 when available and avoids extra copies of MPPC updates.
+- **Responsiveness.** The client handles input between drawing batches and while waiting for the rest of a TLS record. This helps when applications refresh many small cells. LAN is advertised by default, with `-o lan=0` to opt out.
+- **Keyboard.** Num Lock follows the host on connect and focus changes. The client releases stuck modifiers and requests keyboard capture for shortcuts such as Win+R where the compositor allows it. Ctrl+Alt+G toggles capture and `-K` disables it.
+- **Desktop integration.** Bidirectional Unicode text clipboard, native PipeWire playback and normal desktop idle blanking. Ctrl+Alt+Enter toggles fullscreen.
+- **Diagnostics.** `RDESKTOP_STATS=1` reports frame and input timings. `RDESKTOP_TEXT_LATENCY=1` tracks visible changes near the last click. See the [measurements and limitations](doc/changes.ru.md#замеры).
 
+## Build
 
-## Note for users building from source
+On Ubuntu with SDL 3.2 or newer in the archive, install the [build dependencies](doc/SDL3.md#сборка-из-git) and run the following in a checkout.
 
-If you have retrieved a snapshot of the rdesktop source, you will first
-need to run `./bootstrap` in order to generate the build infrastructure.
-This is not necessary for release versions of rdesktop.
+```sh
+./bootstrap
+OSTYPE=linux-gnu ./configure --disable-smartcard --with-sound=pipewire
+make rdesktop-sdl check-sdl check-latency
+```
 
+For a .deb, install the dependencies listed in the [workflow](.github/workflows/ubuntu.yml) for the target Ubuntu release and run `./packaging/build-deb.sh`. The script builds a fresh copy of the tracked files and writes the package to `dist/`. The classic client uses `make rdesktop` and `make install`.
 
-## Usage
+## Scope and security
 
-Connect to an RDP server with:
+The SDL frontend supports bitmap updates, drawing orders and plain text clipboard transfer. File and image clipboard transfer, SeamlessRDP and RDPGFX/H.264 are outside its current scope.
 
-	% rdesktop server
-
-where `server` is the name of the Terminal Services machine. If you receive
-"Connection refused", this probably means that the server does not have
-Terminal Services enabled, or there is a firewall blocking access.
-
-You can also specify a number of options on the command line.  These are listed
-in the rdesktop manual page (run `man rdesktop`).
+The [upstream project](doc/README.upstream.md) is unmaintained and warns of unresolved security reports. This fork inherits that code. Use trusted servers and verify certificate changes. Automatic certificate acceptance is off by default. See [COPYING](COPYING) for the license.
