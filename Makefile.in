@@ -88,7 +88,7 @@ installkeymaps:
 
 .PHONY: clean
 clean:
-	rm -f *.o sdl/*.o tests/sdl_main.o *~ rdesktop rdesktop-sdl tests/sdl_test tests/sdl_latency tests/pipewire
+	rm -f *.o sdl/*.o tests/sdl_main.o *~ rdesktop rdesktop-sdl tests/sdl_test tests/sdl_latency tests/pipewire tests/bounds
 
 .PHONY: distclean
 distclean: clean
@@ -115,7 +115,7 @@ rdesktop-$(VERSION).tar.gz: Makefile configure
 	rdesktop-$(VERSION)/*.c \
 	rdesktop-$(VERSION)/*.h \
 	rdesktop-$(VERSION)/sdl/*.[ch] \
-	rdesktop-$(VERSION)/tests/certificates.py \
+	rdesktop-$(VERSION)/tests/certificates.py rdesktop-$(VERSION)/tests/bounds.c \
 	rdesktop-$(VERSION)/tests/pipewire.c rdesktop-$(VERSION)/tests/pipewire.sh \
 	rdesktop-$(VERSION)/tests/sdl*.[ch] \
 	rdesktop-$(VERSION)/tests/sdl*.sh \
@@ -178,8 +178,12 @@ tests/sdl_test: tests/sdl_test.c tests/sdl_main.o $(filter-out sdl/rdesktop.o,$(
 		-Wl,--wrap=cliprdr_send_simple_native_format_announce,--wrap=cliprdr_send_native_format_announce \
 		-o $@ $^ $(LDFLAGS) $(SDL_LIBS) -lX11
 
+tests/bounds: tests/bounds.c tests/sdl_main.o $(filter-out sdl/rdesktop.o,$(SDL_OBJ))
+	$(CC) $(SDL_FLAGS) -Wl,--gc-sections,--wrap=_rdp_protocol_error -o $@ $^ $(LDFLAGS) $(SDL_LIBS)
+
 .PHONY: check-sdl
-check-sdl: tests/sdl_test
+check-sdl: tests/sdl_test tests/bounds
+	./tests/bounds
 	SDL_VIDEO_DRIVER=dummy SDL_RENDER_DRIVER=software ./tests/sdl_test
 
 tests/sdl_latency: tests/sdl_latency.c tcp.c tests/sdl_main.o $(filter-out sdl/rdesktop.o tcp.o,$(SDL_OBJ))

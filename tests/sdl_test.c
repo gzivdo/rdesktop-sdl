@@ -564,6 +564,21 @@ static void compressed_updates(void)
 	puts("MPPC history, fragments and mixed Fast-Path updates PASS");
 }
 
+static void padded_rows(void)
+{
+	/* A pair of one-pixel BGR24 scanlines with distinct padding. */
+	uint8 rows[] = {
+		1,0, 0,0, 0,0, 0,0, 1,0, 1,0, 2,0, 24,0, 0,0, 8,0,
+		1,2,3,255, 4,5,6,255
+	};
+	struct stream s = { .data = rows, .p = rows, .end = rows + sizeof(rows) };
+	process_bitmap_updates(&s);
+	assert(s_check_end(&s));
+	Uint32 *pixels = desktop->pixels;
+	assert((pixels[0] & 0xffffff) == 0x060504);
+	assert((pixels[desktop->pitch / 4] & 0xffffff) == 0x030201);
+}
+
 static void bitmap_spans(void)
 {
 	/* A literal run crosses a row boundary, followed by a copy from
@@ -716,6 +731,7 @@ int main(int argc, char **argv)
 	sdl_present();
 	if (!strcmp(SDL_GetCurrentVideoDriver(), "dummy") || getenv("TEST_PRIVATE_CLIPBOARD"))
 		clipboard();
+	padded_rows();
 	bitmap_spans();
 	compressed_updates();
 	if (argc > 1)
