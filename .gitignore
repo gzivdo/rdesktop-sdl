@@ -11,3 +11,5 @@ aclocal.m4
 /tests/sdl_test
 /tests/sdl_latency
 /tests/pipewire
+
+/dist/

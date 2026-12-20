@@ -1,0 +1,56 @@
+name: Ubuntu packages
+on:
+  push:
+    branches: [sdl3-linux]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['24.04', '26.04', '26.10']
+    name: Ubuntu ${{ matrix.ubuntu }} amd64
+    runs-on: ubuntu-24.04
+    container: ubuntu:${{ matrix.ubuntu }}
+    timeout-minutes: 25
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          if [ "${{ matrix.ubuntu }}" = 24.04 ]; then
+            sdl="curl cmake ninja-build libxext-dev libxfixes-dev libxi-dev libxss-dev
+              libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libgl-dev libgles-dev
+              libegl-dev libdbus-1-dev libudev-dev libwayland-dev libdecor-0-dev wayland-protocols"
+          else
+            sdl=libsdl3-dev
+          fi
+          apt-get install -y --no-install-recommends git ca-certificates build-essential \
+            file autoconf automake pkg-config libgnutls28-dev libgmp-dev nettle-dev \
+            libtasn1-6-dev libkrb5-dev libx11-dev libxcursor-dev libxrandr-dev \
+            libpipewire-0.3-dev $sdl
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test package
+        run: ./packaging/build-deb.sh
+      - name: Install and verify
+        run: |
+          apt-get install -y --no-install-recommends ./dist/*.deb
+          cd /tmp
+          rdesktop-sdl 2>usage || test "$?" -eq 64
+          grep -i usage usage
+          file /usr/bin/rdesktop-sdl | grep -E ', stripped$'
+          test -f /usr/share/rdesktop-sdl/keymaps/ru
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rdesktop-sdl-ubuntu-${{ matrix.ubuntu }}-amd64
+          path: dist/*.deb
+          if-no-files-found: error

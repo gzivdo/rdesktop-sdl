@@ -59,6 +59,7 @@ sdl/%.o: sdl/%.c sdl/ui.h
 
 rdesktop-sdl: $(SDL_OBJ)
 	$(CC) -Wl,--gc-sections -o $@ $^ $(LDFLAGS) $(SDL_LIBS)
+	$(STRIP) --strip-unneeded $@
 
 .PHONY: install
 install: installbin installkeymaps installman
