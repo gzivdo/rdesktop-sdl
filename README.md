@@ -1,6 +1,6 @@
 # rdesktop-sdl
 
-[![Ubuntu packages](https://github.com/gzivdo/rdesktop-sdl/actions/workflows/ubuntu.yml/badge.svg?branch=sdl3-linux)](https://github.com/gzivdo/rdesktop-sdl/actions/workflows/ubuntu.yml)
+[![Ubuntu packages](https://github.com/gzivdo/rdesktop-sdl/actions/workflows/ubuntu.yml/badge.svg?branch=main)](https://github.com/gzivdo/rdesktop-sdl/actions/workflows/ubuntu.yml)
 
 A Linux RDP client for Windows desktops. This fork keeps the [rdesktop](https://github.com/rdesktop/rdesktop) protocol implementation and adds an SDL3 frontend for native Wayland and X11. The original Xlib client remains buildable.
 
